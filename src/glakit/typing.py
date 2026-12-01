@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -11,9 +11,9 @@ PathLike = str | Path
 
 if TYPE_CHECKING:
     import pandas as pd
-    import torch
+    import torch  # pyright: ignore[reportMissingImports]
 
-    Tensor: TypeAlias = torch.Tensor
+    type Tensor = torch.Tensor
     TensorOrArray = TypeVar("TensorOrArray", torch.Tensor, npt.NDArray)
 
 _intlike_dtype = np.dtype[np.integer]
@@ -51,10 +51,10 @@ type Float3DArray[M: int, N: int, P: int] = np.ndarray[tuple[M, N, P], np.dtype[
 type Float1DArrayLikeStrict[N: int] = np.ndarray[tuple[N], _reallike_dtype] | Sequence[float]
 type Float1DArrayLike[N: int] = np.ndarray[tuple[()], _reallike_dtype] | float | Float1DArrayLikeStrict[N]
 type Float2DArrayLike[M: int, N: int] = (
-    np.ndarray[tuple[M, N], _reallike_dtype] | Sequence[Sequence[float]] | Float1DArrayLike[N]
+    np.ndarray[tuple[M, N], _reallike_dtype] | Sequence[Float1DArrayLike[N]] | Float1DArrayLike[N]
 )
 type Float3DArrayLike[M: int, N: int, P: int] = (
-    np.ndarray[tuple[M, N, P], _reallike_dtype] | Sequence[Sequence[Sequence[float]]] | Float2DArrayLike[M, N]
+    np.ndarray[tuple[M, N, P], _reallike_dtype] | Sequence[Float2DArrayLike[M, N]] | Float2DArrayLike[M, N]
 )
 
 
@@ -123,8 +123,33 @@ type FloatPairArrayLike = (
 type FloatPairMap[M: int, N: int] = np.ndarray[tuple[M, N, Literal[2]], np.dtype[np.float64]]
 type Float32PairMap[M: int, N: int] = np.ndarray[tuple[M, N, Literal[2]], np.dtype[np.float32]]
 type FloatPairVolume[M: int, N: int, P: int] = np.ndarray[tuple[M, N, P, Literal[2]], np.dtype[np.float64]]
-type PointArray[N: int] = FloatPairArray[N]
-type PointArrayLike = FloatPairArrayLike
+
+
+def as_float_pair(pair: FloatPairLike) -> FloatPair:
+    arr = np.asarray(pair, dtype=np.float64)
+    assert arr.shape == (2,), "The provided input cannot be converted to a 2D point."
+    return arr  # type: ignore
+
+
+def as_float_pairs(pairs: FloatPairArrayLike, copy: bool | None = None) -> FloatPairArray[Any]:
+    arr = (
+        np.array(list(pairs.items()), dtype=np.float64)
+        if isinstance(pairs, dict)
+        else np.asarray(pairs, dtype=np.float64, copy=copy)
+    )
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    assert arr.ndim == 2 and arr.shape[1] == 2, "The provided input cannot be converted to a 2D array of shape (N, 2)."
+    return arr  # type: ignore
+
+
+def as_float_pairs_map(pairs: Float3DArrayLike) -> FloatPairMap[Any, Any]:
+    arr = np.asarray(pairs, dtype=np.float64)
+    assert arr.ndim == 3 and arr.shape[2] == 2, (
+        "The provided input cannot be converted to a 3D array of shape (N, M, 2)."
+    )
+    return arr  # type: ignore
+
 
 type IntPair = np.ndarray[tuple[Literal[2]], np.dtype[np.int_]]
 type IntPairTuple = tuple[int, int]
@@ -133,20 +158,6 @@ type IntPairArrayLike = (
     npt.NDArray[np.integer] | list[int] | list[list[int]] | IntPairTuple | Sequence[IntPairTuple] | dict[int, int]
 )
 type IntPairMap[M: int, N: int] = np.ndarray[tuple[M, N, Literal[2]], np.dtype[np.int_]]
-type BoolPairArray[N: int] = np.ndarray[tuple[N, Literal[2]], np.dtype[np.bool_]]
-type BoolPairArrayLike = (
-    npt.NDArray[np.bool_] | list[bool] | list[list[bool]] | tuple[bool, bool] | Sequence[tuple[bool, bool]]
-)
-
-type Index = int
-type Indices = npt.NDArray[np.int_]
-type IndicesLike = Index | npt.NDArray[np.integer] | list[int] | pd.Series
-
-
-def as_float_pair(pair: FloatPairLike) -> FloatPair:
-    arr = np.asarray(pair, dtype=np.float64)
-    assert arr.shape == (2,), "The provided input cannot be converted to a 2D point."
-    return arr  # type: ignore
 
 
 def as_int_pairs(pairs: IntPairArrayLike) -> IntPairArray[Any]:
@@ -165,27 +176,23 @@ def as_int_pairs_map(pairs: Int3DArrayLike) -> IntPairMap[Any, Any]:
     return arr  # type: ignore
 
 
-def as_float_pairs(pairs: FloatPairArrayLike, copy: bool | None = None) -> FloatPairArray[Any]:
-    arr = (
-        np.array(list(pairs.items()), dtype=np.float64)
-        if isinstance(pairs, dict)
-        else np.asarray(pairs, dtype=np.float64, copy=copy)
-    )
+type BoolPair = np.ndarray[tuple[Literal[2]], np.dtype[np.bool_]]
+type BoolPairTuple = tuple[bool, bool]
+type BoolPairArray[N: int] = np.ndarray[tuple[N, Literal[2]], np.dtype[np.bool_]]
+type BoolPairArrayLike = npt.NDArray[np.bool_] | list[bool] | list[list[bool]] | BoolPairTuple | Sequence[BoolPairTuple]
+
+
+def as_bool_pairs(pairs: BoolPairArrayLike) -> BoolPairArray[Any]:
+    arr = np.asarray(pairs, dtype=np.bool_)
     if arr.ndim == 1:
         arr = arr.reshape(1, -1)
     assert arr.ndim == 2 and arr.shape[1] == 2, "The provided input cannot be converted to a 2D array of shape (N, 2)."
     return arr  # type: ignore
 
 
-as_points = as_float_pairs
-
-
-def as_float_pairs_map(pairs: Float3DArrayLike) -> FloatPairMap[Any, Any]:
-    arr = np.asarray(pairs, dtype=np.float64)
-    assert arr.ndim == 3 and arr.shape[2] == 2, (
-        "The provided input cannot be converted to a 3D array of shape (N, M, 2)."
-    )
-    return arr  # type: ignore
+type Index = int
+type Indices = npt.NDArray[np.int_]
+type IndicesLike = Index | npt.NDArray[np.integer] | list[int] | pd.Series
 
 
 def is_torch_tensor(x) -> TypeGuard[torch.Tensor]:
@@ -195,7 +202,7 @@ def is_torch_tensor(x) -> TypeGuard[torch.Tensor]:
     """
     if type(x).__qualname__ == "Tensor":
         try:
-            import torch
+            import torch  # pyright: ignore[reportMissingImports]
         except ImportError:
             return False
         return isinstance(x, torch.Tensor)

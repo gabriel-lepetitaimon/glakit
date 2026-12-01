@@ -255,6 +255,21 @@ class TestPointArray:
         with pytest.raises(TypeError):
             pts[0] = (1.5j, 2.5)  # type: ignore
 
+    def test_artihmetic_and_ufuncs(self):
+        pts = PointArray([(1, 2), (3, 4)])
+        res_tuple = pts + (1, 1)
+        assert isinstance(res_tuple, PointArray)
+        np.testing.assert_allclose(res_tuple, [[2.0, 3.0], [4.0, 5.0]])
+
+        res_arr = pts + np.array([[1, 1], [2, 2]])
+        assert isinstance(res_arr, PointArray)
+        np.testing.assert_allclose(res_arr, [[2.0, 3.0], [5.0, 6.0]])
+
+        pts /= 2
+        pts *= np.array([[2], [1]])
+        assert isinstance(pts, PointArray)
+        np.testing.assert_allclose(pts, [[1.0, 2.0], [1.5, 2.0]])
+
     def test_copy_and_equality(self):
         pts1 = PointArray([(1, 2), (3, 4)])
         pts2 = PointArray(pts1)
@@ -281,6 +296,14 @@ class TestPointArray:
         d2 = pts.distance(PointArray([(0, 0), (6, 8)]))
         assert d2.shape == (2, 2)
         np.testing.assert_allclose(d2, [[0.0, 10.0], [5.0, 5.0]])
+
+        d3 = pts.distance_matrix()
+        assert d3.shape == (2, 2)
+        np.testing.assert_allclose(d3, [[0.0, 5.0], [5.0, 0.0]])
+
+        d4 = pts.distance_matrix(PointArray([(0, 0), (6, 8), (3, 4)]))
+        assert d4.shape == (2, 3)
+        np.testing.assert_allclose(d4, [[0.0, 10.0, 5.0], [5.0, 5.0, 0.0]])
 
     def test_promotion(self):
         p = Point(1.0, 2.0)
@@ -373,6 +396,91 @@ class TestPointArray:
         assert isinstance(ipts.ceil(), IntPointArray)
         assert isinstance(ipts.round(), IntPointArray)
 
+    def test_concat_and_concatenate(self):
+        pts1 = PointArray([(1.0, 2.0), (3.0, 4.0)])
+        pts2 = PointArray([(5.0, 6.0)])
+
+        # Instance concat avec PointArray, Point, tuple et séquence
+        merged = pts1.concat(pts2, Point(7.0, 8.0), (9.0, 10.0), [(11.0, 12.0)])
+        assert isinstance(merged, PointArray) and merged.dtype == np.float64
+        assert merged.shape == (6, 2)
+        np.testing.assert_allclose(
+            merged,
+            [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0], [9.0, 10.0], [11.0, 12.0]],
+        )
+
+        # concat() sans arguments retourne une copie indépendante
+        clone = pts1.concat()
+        assert isinstance(clone, PointArray) and clone is not pts1
+        assert not np.shares_memory(clone, pts1)
+        np.testing.assert_allclose(clone, pts1)
+
+        # Classmethod concatenate avec un itérable (générateur) et un itérable vide
+        gen = (p for p in [pts1, (5.0, 6.0)])
+        from_gen = PointArray.concatenate(gen)
+        assert isinstance(from_gen, PointArray) and from_gen.shape == (3, 2)
+
+        empty = PointArray.concatenate([])
+        assert isinstance(empty, PointArray) and empty.shape == (0, 2)
+
+    def test_bool_truthiness(self):
+        assert not PointArray.empty()
+        assert not PointArray([])
+        assert bool(PointArray([(1.0, 2.0)]))
+        assert bool(PointArray([(1.0, 2.0), (3.0, 4.0)]))
+
+    def test_reductions_along_points_axis(self):
+        arr = PointArray([[1.0, 2.0], [3.0, 6.0]])  # shape (2, 2) pour tester l'ambiguïté
+
+        for ax in (0, -2):
+            assert type(arr.mean(axis=ax)) is Point
+            assert arr.mean(axis=ax) == Point(2.0, 4.0)
+
+            assert type(arr.std(axis=ax)) is Point
+            assert arr.std(axis=ax) == Point(1.0, 2.0)
+
+            assert type(arr.var(axis=ax)) is Point
+            assert arr.var(axis=ax) == Point(1.0, 4.0)
+
+            assert type(arr.sum(axis=ax)) is Point
+            assert arr.sum(axis=ax) == Point(4.0, 8.0)
+
+    def test_reductions_along_coord_axis_and_global(self):
+        arr = PointArray([[1.0, 3.0], [2.0, 6.0]])
+
+        for ax in (1, -1):
+            m = arr.mean(axis=ax)
+            assert type(m) is np.ndarray
+            assert not isinstance(m, Point)
+            np.testing.assert_allclose(m, [2.0, 4.0])
+
+            s = arr.sum(axis=ax)
+            assert type(s) is np.ndarray
+            assert not isinstance(s, Point)
+            np.testing.assert_allclose(s, [4.0, 8.0])
+
+        assert np.isscalar(arr.mean())
+        assert np.isscalar(arr.std())
+        assert np.isscalar(arr.var())
+        assert np.isscalar(arr.sum())
+
+    def test_reductions_keepdims_and_out(self):
+        arr = PointArray([[1.0, 2.0], [3.0, 4.0]])
+
+        res_kd = arr.mean(axis=0, keepdims=True)
+        assert type(res_kd) is np.ndarray
+        assert res_kd.shape == (1, 2)
+
+        out = np.empty(2, dtype=np.float64)
+        res_out = arr.sum(axis=0, out=out)
+        assert res_out is out
+        assert type(res_out) is np.ndarray
+
+        pts = PointArray([[1.0, 2.0], [3.0, 6.0]])
+        assert type(np.mean(pts, axis=0)) is Point
+        assert np.mean(pts, axis=0) == pts.mean(axis=0)
+        assert type(np.sum(pts, axis=0)) is Point
+
 
 class TestIntPointArray:
     def test_creation_and_promotion(self):
@@ -418,6 +526,59 @@ class TestIntPointArray:
         # Adding None axis promotes to IntPointMap
         ipm = ipts[None, :]
         assert isinstance(ipm, IntPointMap) and ipm.shape == (1, 3, 2)
+
+    def test_concat_and_concatenate_promotion(self):
+        ipts1 = IntPointArray([(1, 2), (3, 4)])
+        ipts2 = IntPointArray([(5, 6)])
+
+        # Int + Int -> reste IntPointArray
+        int_merged = ipts1.concat(ipts2, IntPoint(7, 8), (9, 10))
+        assert isinstance(int_merged, IntPointArray) and int_merged.dtype == np.int64
+        assert int_merged.shape == (5, 2)
+        np.testing.assert_array_equal(int_merged, [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]])
+
+        int_cat = IntPointArray.concatenate([ipts1, (5, 6)])
+        assert isinstance(int_cat, IntPointArray) and int_cat.dtype == np.int64
+
+        # Int + Float -> promeut en PointArray (float64)
+        float_merged = ipts1.concat(Point(5.5, 6.5))
+        assert isinstance(float_merged, PointArray) and float_merged.dtype == np.float64
+        np.testing.assert_allclose(float_merged, [[1.0, 2.0], [3.0, 4.0], [5.5, 6.5]])
+
+        float_cat = IntPointArray.concatenate([ipts1, [(5.5, 6.5)]])
+        assert isinstance(float_cat, PointArray) and float_cat.dtype == np.float64
+
+        empty_int = IntPointArray.concatenate([])
+        assert isinstance(empty_int, IntPointArray) and empty_int.shape == (0, 2)
+
+    def test_bool_truthiness(self):
+        assert not IntPointArray.empty()
+        assert not IntPointArray([])
+        assert bool(IntPointArray([(1, 2)]))
+        assert bool(IntPointArray([(1, 2), (3, 4)]))
+
+    def test_reductions_dtype_preservation(self):
+        arr = IntPointArray([[1, 2], [3, 6]])
+
+        # sum préserve IntPoint, tandis que mean/std/var promeuvent en Point
+        tot = arr.sum(axis=0)
+        assert type(tot) is IntPoint
+        assert tot == IntPoint(4, 8)
+
+        m = arr.mean(axis=0)
+        assert type(m) is Point
+        assert m == Point(2.0, 4.0)
+
+        s = arr.std(axis=0)
+        assert type(s) is Point
+
+        v = arr.var(axis=0)
+        assert type(v) is Point
+
+        # axis=1 reste un ndarray
+        tot_ax1 = arr.sum(axis=1)
+        assert type(tot_ax1) is np.ndarray
+        assert not isinstance(tot_ax1, IntPoint)
 
 
 # =====================================================================
@@ -726,6 +887,131 @@ class TestPointMaps:
         assert isinstance(ipm.ceil(), IntPointMap)
         assert isinstance(ipm.floor(), IntPointMap)
 
+    def test_bool_truthiness(self) -> None:
+        for cls in (PointMap, IntPointMap, VectorMap):
+            assert not cls([])
+            assert not cls.zeros((0, 3))
+            assert not cls.zeros((3, 0))
+            assert bool(cls.zeros((1, 1)))
+            assert bool(cls.zeros((2, 3)))
+
+    def test_reductions_spatial_axes(self):
+        raw = np.arange(1.0, 9.0).reshape(2, 2, 2)  # shape (2, 2, 2) pour tester l'ambiguïté
+        pm = PointMap(raw)
+
+        # Réduction sur les deux axes spatiaux -> Point
+        for axes in ((0, 1), (1, 0), (-3, -2), (-2, -3)):
+            assert type(pm.mean(axis=axes)) is Point
+            assert pm.mean(axis=axes) == Point(raw.mean(axis=(0, 1)))
+
+            assert type(pm.std(axis=axes)) is Point
+            assert pm.std(axis=axes) == Point(raw.std(axis=(0, 1)))
+
+            assert type(pm.var(axis=axes)) is Point
+            assert pm.var(axis=axes) == Point(raw.var(axis=(0, 1)))
+
+            assert type(pm.sum(axis=axes)) is Point
+            assert pm.sum(axis=axes) == Point(raw.sum(axis=(0, 1)))
+
+        # Réduction sur un seul axe spatial -> PointArray
+        for ax in (0, -3, 1, -2):
+            m = pm.mean(axis=ax)
+            assert type(m) is PointArray
+            np.testing.assert_allclose(m.ndarray, raw.mean(axis=ax))
+
+            s = pm.std(axis=ax)
+            assert type(s) is PointArray
+            np.testing.assert_allclose(s.ndarray, raw.std(axis=ax))
+
+            v = pm.var(axis=ax)
+            assert type(v) is PointArray
+            np.testing.assert_allclose(v.ndarray, raw.var(axis=ax))
+
+            tot = pm.sum(axis=ax)
+            assert type(tot) is PointArray
+            np.testing.assert_allclose(tot.ndarray, raw.sum(axis=ax))
+
+    def test_reductions_coord_axis_keepdims_and_out(self):
+        raw = np.arange(1.0, 9.0).reshape(2, 2, 2)
+        pm = PointMap(raw)
+
+        # Réduction incluant l'axe des coordonnées -> ndarray
+        for axes in (2, -1, (0, 2), (1, -1)):
+            m = pm.mean(axis=axes)
+            assert type(m) is np.ndarray
+            assert not isinstance(m, (Point, PointArray, PointMap))
+            np.testing.assert_allclose(m, raw.mean(axis=axes))
+
+            tot = pm.sum(axis=axes)
+            assert type(tot) is np.ndarray
+            assert not isinstance(tot, (Point, PointArray, PointMap))
+            np.testing.assert_allclose(tot, raw.sum(axis=axes))
+
+        # Global -> scalaire
+        assert np.isscalar(pm.mean())
+        assert np.isscalar(pm.sum())
+
+        # keepdims=True -> ndarray
+        res_kd = pm.mean(axis=(0, 1), keepdims=True)
+        assert type(res_kd) is np.ndarray
+        assert res_kd.shape == (1, 1, 2)
+
+        # out=... -> buffer fourni
+        out = np.empty((2, 2), dtype=np.float64)
+        res_out = pm.mean(axis=0, out=out)
+        assert res_out is out
+        assert type(res_out) is np.ndarray
+
+        pm = PointMap(np.arange(1.0, 9.0).reshape(2, 2, 2))
+        assert type(np.mean(pm, axis=(0, 1))) is Point
+        assert np.mean(pm, axis=(0, 1)) == pm.mean(axis=(0, 1))
+        assert type(np.mean(pm, axis=0)) is PointArray
+        assert np.array_equal(np.mean(pm, axis=0), pm.mean(axis=0))
+
+
+class TestIntPointMaps:
+    def test_reductions_dtype_preservation(self):
+        raw = np.arange(1, 9).reshape(2, 2, 2)
+        pm = IntPointMap(raw)
+
+        # sum préserve IntPoint et IntPointArray
+        tot_pt = pm.sum(axis=(0, 1))
+        assert type(tot_pt) is IntPoint
+        assert tot_pt == IntPoint(raw.sum(axis=(0, 1)))
+
+        tot_arr = pm.sum(axis=0)
+        assert type(tot_arr) is IntPointArray
+        np.testing.assert_array_equal(tot_arr.ndarray, raw.sum(axis=0))
+
+        # mean / std / var promeuvent en Point / PointArray
+        assert type(pm.mean(axis=(0, 1))) is Point
+        assert type(pm.mean(axis=1)) is PointArray
+        assert type(pm.std(axis=0)) is PointArray
+        assert type(pm.var(axis=(0, 1))) is Point
+
+        # axis=2 reste un ndarray
+        tot_ax2 = pm.sum(axis=2)
+        assert type(tot_ax2) is np.ndarray
+        assert not isinstance(tot_ax2, (IntPoint, IntPointArray, IntPointMap))
+
+
+class TestVectorMaps:
+    def test_reductions_promote_to_point_and_point_array(self):
+        raw = np.arange(1.0, 9.0, dtype=np.float32).reshape(2, 2, 2)
+        vm = VectorMap(raw)
+
+        for method_name in ("mean", "std", "var", "sum"):
+            res_pt = getattr(vm, method_name)(axis=(0, 1))
+            assert type(res_pt) is Point
+            assert res_pt.dtype == np.float64
+
+            res_arr = getattr(vm, method_name)(axis=0)
+            assert type(res_arr) is PointArray
+            assert res_arr.dtype == np.float64
+
+            res_nd = getattr(vm, method_name)(axis=2)
+            assert type(res_nd) is np.ndarray
+
 
 # =====================================================================
 # Tests for Rect and IntRect
@@ -867,6 +1153,11 @@ class TestRect:
         assert ir.round() is ir
         assert ir.round(2) is ir
 
+    def test_bool_truthiness(self):
+        assert not Rect.EMPTY()
+        assert bool(Rect((0, 0), (10, 10)))
+        assert bool(Rect((5, 5), (5, 5)))
+
 
 class TestIntRect:
     def test_operations_and_promotion(self):
@@ -946,6 +1237,11 @@ class TestIntRect:
         src_el, dst_el = crop_pad_slices(src, dst, prefix_ellipsis=True)
         assert src_el == (..., slice(5, 10), slice(5, 10))
         assert dst_el == (..., slice(0, 5), slice(0, 5))
+
+    def test_bool_truthiness(self):
+        assert not IntRect.EMPTY()
+        assert bool(IntRect((0, 0), (10, 10)))
+        assert bool(IntRect((5, 5), (5, 5)))
 
 
 class TestPydanticIntegration:
@@ -1031,10 +1327,58 @@ class TestPydanticIntegration:
             ann.ipts = (1.5, 2.5)  # type: ignore
 
 
+def test_runtime_warnings_point_to_caller():
+    # 1. Division par zéro sur Point, PointArray, PointMap, Rect
+    for obj in (
+        Point(0.0, 0.0),
+        PointArray([(0.0, 0.0), (1.0, 1.0)]),
+        PointMap([[(0.0, 0.0), (1.0, 1.0)]]),
+        Rect((0.0, 0.0), (1.0, 1.0)),
+    ):
+        with pytest.warns(RuntimeWarning, match="invalid value encountered in divide") as record:
+            _ = obj / 0.0
+        assert len(record) >= 1
+        assert all(w.filename == __file__ for w in record), (
+            f"{type(obj).__name__} / 0.0 emitted warnings at: "
+            + ", ".join(f"{w.filename}:{w.lineno} ({w.message})" for w in record)
+        )
+
+    # 2. Cast de NaN vers int via round / ceil / floor / as_int
+    nan_pt = Point(np.nan, np.nan)
+    nan_arr = PointArray([(np.nan, np.nan)])
+    nan_map = PointMap([[(np.nan, np.nan)]])
+    nan_rect = Rect((np.nan, np.nan), (1.0, 1.0))
+
+    cases = [
+        ("Point.round", lambda: nan_pt.round()),
+        ("Point.ceil", lambda: nan_pt.ceil()),
+        ("Point.floor", lambda: nan_pt.floor()),
+        ("PointArray.round", lambda: nan_arr.round()),
+        ("PointArray.ceil", lambda: nan_arr.ceil()),
+        ("PointArray.floor", lambda: nan_arr.floor()),
+        ("PointArray.as_int", lambda: nan_arr.as_int()),
+        ("PointMap.round", lambda: nan_map.round()),
+        ("PointMap.ceil", lambda: nan_map.ceil()),
+        ("PointMap.floor", lambda: nan_map.floor()),
+        ("PointMap.as_int", lambda: nan_map.as_int()),
+        ("Rect.round", lambda: nan_rect.round()),
+        ("Rect.ceil", lambda: nan_rect.ceil()),
+        ("Rect.floor", lambda: nan_rect.floor()),
+    ]
+
+    for label, call in cases:
+        with pytest.warns(RuntimeWarning, match="invalid value encountered in cast") as record:
+            call()
+        assert len(record) == 1, f"{label}: expected 1 warning, got {len(record)}"
+        assert record[0].filename == __file__, (
+            f"{label} emitted warning at {record[0].filename}:{record[0].lineno} instead of {__file__}"
+        )
+
+
 if TYPE_CHECKING:
     from typing import Any, assert_type
 
-    from glakit.typing import Float1DArray, Int1DArray
+    from glakit.typing import Float1DArray, Float2DArray, Int1DArray, Int2DArray
 
     def _check_static_typing() -> None:
         # 1. Point & IntPoint indexing
@@ -1046,6 +1390,10 @@ if TYPE_CHECKING:
         assert_type(ip[:1], Int1DArray)
         assert_type(p[None], PointArray[Literal[1]])
         assert_type(ip[None], IntPointArray[Literal[1]])
+        assert_type(p[:, None], Float2DArray[Literal[1, 2], Literal[1, 2]])
+        assert_type(ip[:, None], Int2DArray[Literal[1, 2], Literal[1, 2]])
+        assert_type(p[None, None], PointMap[Literal[1], Literal[1]])
+        assert_type(ip[None, None], IntPointMap[Literal[1], Literal[1]])
 
         # 2. PointArray & IntPointArray indexing and .T
         pts: PointArray[Literal[3]] = PointArray([(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)])
@@ -1054,11 +1402,11 @@ if TYPE_CHECKING:
         assert_type(pts[0], Point)
         assert_type(ipts[0], IntPoint)
 
-        assert_type(pts[1:], PointArray[Literal[3]])
-        assert_type(pts[[0, 2]], PointArray[Literal[3]])
-        assert_type(pts[...], PointArray[Literal[3]])
-        assert_type(pts[..., :], PointArray[Literal[3]])
-        assert_type(pts[1:3, :], PointArray[Literal[3]])
+        assert_type(pts[1:], PointArray[Any])
+        assert_type(pts[[0, 2]], PointArray[Any])
+        assert_type(pts[...], PointArray[Any])
+        assert_type(pts[..., :], PointArray[Any])
+        assert_type(pts[1:3, :], PointArray[Any])
 
         assert_type(pts[0, 1], float)
         assert_type(ipts[0, 1], int)
@@ -1079,16 +1427,17 @@ if TYPE_CHECKING:
         ipm: IntPointMap[Literal[2], Literal[3]] = IntPointMap.zeros((2, 3))
         vm: VectorMap[Literal[2], Literal[3]] = VectorMap.zeros((2, 3))
 
-        assert_type(pm[0], PointArray[Literal[3]])
-        assert_type(ipm[0], IntPointArray[Literal[3]])
-        assert_type(vm[0], PointArray[Literal[3]])
+        assert_type(pm[0], PointArray[Any])
+        assert_type(ipm[0], IntPointArray[Any])
+        assert_type(vm[0], PointArray[Any])
+        assert_type(vm[:, 0], PointArray[Any])
 
         assert_type(pm[0, 1], Point)
         assert_type(ipm[0, 1], IntPoint)
         assert_type(vm[0, 1], Point)
 
-        assert_type(pm[:, :2], PointMap[Literal[2], Literal[3]])
-        assert_type(vm[:, :2], VectorMap[Literal[2], Literal[3]])
+        assert_type(pm[:, :2], PointMap[Any, Any])
+        assert_type(vm[:, :2], VectorMap[Any, Any])
 
         assert_type(pm[0, 1, 0], float)
         assert_type(ipm[0, 1, 0], int)
@@ -1109,8 +1458,17 @@ if TYPE_CHECKING:
         assert_type(vm + pm, PointMap[Any, Any])
         assert_type(ipm + ipm, IntPointMap[Any, Any])
         assert_type(ipm + pm, PointMap[Any, Any])
-        assert_type(ipm + vm, PointMap[Literal[2], Literal[3]])
-        assert_type(vm + ipm, PointMap[Literal[2], Literal[3]])
+        assert_type(ipm + vm, PointMap[Any, Any])
+        assert_type(vm + ipm, PointMap[Any, Any])
+        assert_type(ip + 4, IntPoint)
+        assert_type(ip + 4.5, Point)
+        assert_type(pts / 4.0, PointArray[Literal[3]])
+        assert_type(ipts + 4, IntPointArray[Literal[3]])
+        assert_type(ipts + 4.5, PointArray[Literal[3]])
+        assert_type(pm + 4.5, PointMap[Literal[2], Literal[3]])
+        assert_type(vm + 4.5, VectorMap[Literal[2], Literal[3]])
+        assert_type(ipm + 4, IntPointMap[Literal[2], Literal[3]])
+        assert_type(ipm + 4.5, PointMap[Literal[2], Literal[3]])
 
         # 5. Rect & IntRect
         r = Rect((0.0, 0.0), (10.0, 10.0))
@@ -1144,3 +1502,47 @@ if TYPE_CHECKING:
         assert_type(r.round(2), Rect)
         assert_type(r.ceil(), IntRect)
         assert_type(r.floor(), IntRect)
+
+        # 7. concat & concatenate return types and promotion
+        assert_type(pts.concat(pts, (7.0, 8.0)), PointArray[Any])
+        assert_type(PointArray.concatenate([pts, Point(7.0, 8.0)]), PointArray[Any])
+
+        assert_type(ipts.concat(ipts, IntPoint(7, 8), (9, 10)), IntPointArray[Any])
+        assert_type(ipts.concat(pts), PointArray[Any])
+        assert_type(IntPointArray.concatenate([ipts, (7, 8)]), IntPointArray[Any])
+        assert_type(IntPointArray.concatenate([ipts, Point(7.5, 8.5)]), PointArray[Any])
+
+        # 8. mean, sum, std, var return types and promotion
+        assert_type(pts.mean(axis=0), Point)
+        assert_type(pts.mean(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.float64]])
+        assert_type(pts.mean(axis=1, keepdims=True), np.ndarray[Any, np.dtype[np.float64]])
+        assert_type(pts.sum(axis=0), Point)
+        assert_type(pts.sum(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.float64]])
+        assert_type(pts.sum(), np.float64)
+        assert_type(pts.std(axis=0), Point)
+        assert_type(pts.std(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.float64]])
+        assert_type(pts.var(axis=0), Point)
+        assert_type(pts.var(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.float64]])
+
+        assert_type(ipts.mean(axis=0), Point)
+        assert_type(ipts.mean(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.float64]])
+        assert_type(ipts.sum(axis=0), IntPoint)
+        assert_type(ipts.sum(axis=1), np.ndarray[tuple[Literal[3]], np.dtype[np.int64]])
+        assert_type(ipts.sum(), np.int64)
+
+        assert_type(pm.mean(axis=(0, 1)), Point)
+        assert_type(pm.mean(axis=0), PointArray[Literal[3]])
+        assert_type(pm.mean(axis=1), PointArray[Literal[2]])
+        assert_type(pm.mean(axis=2), np.ndarray[tuple[Literal[2], Literal[3]], np.dtype[np.floating[Any]]])
+        assert_type(pm.sum(axis=(0, 1)), Point)
+        assert_type(pm.sum(axis=0), PointArray[Any])
+        assert_type(pm.sum(axis=2), np.ndarray[tuple[Literal[2], Literal[3]], np.dtype[np.float64]])
+        assert_type(pm.std(axis=(0, 1)), Point)
+        assert_type(pm.std(axis=0), PointArray[Literal[3]])
+        assert_type(pm.var(axis=(0, 1)), Point)
+        assert_type(pm.var(axis=0), PointArray[Literal[3]])
+
+        assert_type(ipm.mean(axis=(0, 1)), Point)
+        assert_type(ipm.mean(axis=0), PointArray[Literal[3]])
+        assert_type(ipm.sum(axis=(0, 1)), IntPoint)
+        assert_type(ipm.sum(axis=0), IntPointArray[Any])

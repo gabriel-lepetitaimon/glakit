@@ -7,7 +7,17 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, overload
 import numpy as np
 import numpy.typing as npt
 
-from .geometry import Point, PointArray, PointArrayLike, PointLike, _BasePointArray, _GeomOpsMixin, as_point, as_points
+from .geometry import (
+    Point,
+    PointArray,
+    PointArrayLike,
+    PointLike,
+    PointMap,
+    _BasePointArray,
+    _GeomOpsMixin,
+    as_point,
+    as_points,
+)
 from .transform import Transform
 from .typing import (
     Bool1DArray,
@@ -67,10 +77,12 @@ class BezierCubic(
         if isinstance(value, cls):
             return value.copy() if copy else value
         elif isinstance(value, np.ndarray):
-            assert value.shape == (4, 2), "BezierCubic must be a (4, 2) array"
+            if value.shape != (4, 2):
+                raise ValueError(f"BezierCubic must be a (4, 2) array, got {value.shape}")
             return value.astype(np.float64, copy=copy).view(cls)
         elif isinstance(value, tuple):
-            assert len(value) == 4, "BezierCubic must be a tuple of 4 points"
+            if len(value) != 4:
+                raise ValueError(f"BezierCubic must be a tuple of 4 points, got {len(value)}")
             return np.vstack([Point.as_point(_, copy=copy) for _ in value]).view(cls)
         else:
             raise TypeError(f"Cannot convert {type(value)} to BezierCubic")
@@ -159,17 +171,19 @@ class BezierCubic(
     def __repr__(self) -> str:
         return f"BezierCubic({self.tuple})"
 
-    def __or__(self, other: BezierCubicLike) -> BSpline:  # type: ignore
+    def __or__(self, other: BezierCubicLike | BSplineLike) -> BSpline[Self]:  # type: ignore[override]
         try:
-            return BSpline([self, BezierCubic.as_bcubic(other)])
-        except TypeError:
+            other_bs = BSpline.as_bspline(other, copy=False)
+        except (TypeError, ValueError, AssertionError):
             return NotImplemented
+        return np.concatenate((self.ndarray[np.newaxis], other_bs.view(np.ndarray)), axis=0).view(BSpline)
 
-    def __ror__(self, other: BezierCubicLike) -> BSpline:  # type: ignore
+    def __ror__(self, other: BezierCubicLike | BSplineLike) -> BSpline[Self]:  # type: ignore[override]
         try:
-            return BSpline([BezierCubic.as_bcubic(other), self])
-        except TypeError:
+            other_bs = BSpline.as_bspline(other, copy=False)
+        except (TypeError, ValueError, AssertionError):
             return NotImplemented
+        return np.concatenate((other_bs.view(np.ndarray), self.ndarray[np.newaxis]), axis=0).view(BSpline)
 
     def to_path(self, offset: Point | None = None) -> str:
         if np.any(np.isnan(self.ndarray)):
@@ -483,10 +497,13 @@ class BezierCubic(
         )
 
 
-type BSplineLike = Iterable[BezierCubicLike] | BezierCubic | BSpline | str | npt.NDArray
+type BSplineLikeStrict = (
+    Sequence[BezierCubicLike] | BSpline | np.ndarray[tuple[int, Literal[4], Literal[2]], np.dtype[np.float64]] | str
+)
+type BSplineLike = BSplineLikeStrict | BezierCubic | BezierCubicLike | npt.NDArray
 
 
-class BSpline[BCubicType: BezierCubic](np.ndarray[tuple[int, 4, 2], np.dtype[np.float64]]):
+class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
     _BCUBIC_CLS: ClassVar[type[BezierCubic]] = BezierCubic
 
     def __new__(cls, bspline: BSplineLike = ()) -> Self:
@@ -497,14 +514,22 @@ class BSpline[BCubicType: BezierCubic](np.ndarray[tuple[int, 4, 2], np.dtype[np.
         if isinstance(bspline, cls):
             return bspline.copy() if copy else bspline
         elif isinstance(bspline, BezierCubic):
-            return (bspline.copy() if copy else bspline).ndarray[np.newaxis, :, :].view(cls)
+            return bspline.copy().ndarray[np.newaxis, :, :].view(cls)
         elif isinstance(bspline, np.ndarray):
-            assert bspline.ndim == 3 and bspline.shape[1:] == (4, 2), "BSpline must be a (n, 4, 2) array"
+            if bspline.ndim != 3 or bspline.shape[1:] != (4, 2):
+                raise ValueError(f"BSpline must be a (n, 4, 2) array, got {bspline.shape}")
             return bspline.astype(np.float64, copy=copy).view(cls)
         elif isinstance(bspline, str):
             return cls.parse_svg_path(bspline)
-        elif isinstance(bspline, Iterable):
-            curves = [BezierCubic.as_bcubic(curve, copy=copy) for curve in bspline]
+        elif isinstance(bspline, Sequence):
+            if len(bspline) == 0:
+                return np.empty((0, 4, 2), dtype=np.float64).view(cls)
+            elif isinstance(bspline, tuple):
+                try:
+                    return BezierCubic.as_bcubic(bspline).copy().ndarray[np.newaxis, :, :].view(cls)  # type: ignore
+                except (TypeError, ValueError):
+                    pass
+            curves = [BezierCubic.as_bcubic(curve, copy=copy) for curve in bspline]  # type: ignore
             if not curves:
                 return np.empty((0, 4, 2), dtype=np.float64).view(cls)
             return np.stack(curves, axis=0).view(cls)
@@ -566,6 +591,9 @@ class BSpline[BCubicType: BezierCubic](np.ndarray[tuple[int, 4, 2], np.dtype[np.
         for i in range(len(self)):
             yield self[i].view(self._BCUBIC_CLS)  # type: ignore
 
+    def __bool__(self) -> bool:
+        return len(self) > 0
+
     @overload
     def __getitem__(self, key: slice | list[int]) -> Self: ...
     @overload
@@ -604,17 +632,25 @@ class BSpline[BCubicType: BezierCubic](np.ndarray[tuple[int, 4, 2], np.dtype[np.
             path += f"\nM {left.x:.2f} {left.y:.2f} L {p.x:.2f} {p.y:.2f} L {right.x:.2f} {right.y:.2f}"
         return path
 
-    def __or__(self, other: Iterable[BezierCubicLike]) -> Self:  # type: ignore
+    def __or__(self, other: BSplineLike | BezierCubicLike) -> Self:  # type: ignore[override]
         try:
-            return type(self).as_bspline(itertools.chain(self, (BezierCubic.as_bcubic(_) for _ in other)))
-        except TypeError:
+            other_bs = type(self).as_bspline(other, copy=False)
+        except (TypeError, ValueError, AssertionError):
             return NotImplemented
+        return np.concatenate((self.view(np.ndarray), other_bs.view(np.ndarray)), axis=0).view(type(self))
 
-    def __ror__(self, other: Iterable[BezierCubicLike]) -> Self:  # type: ignore
+    def __ror__(self, other: BSplineLike | BezierCubicLike) -> Self:  # type: ignore[override]
         try:
-            return type(self).as_bspline(itertools.chain((BezierCubic.as_bcubic(_) for _ in other), self))
-        except TypeError:
+            other_bs = type(self).as_bspline(other, copy=False)
+        except (TypeError, ValueError, AssertionError):
             return NotImplemented
+        return np.concatenate((other_bs.view(np.ndarray), self.view(np.ndarray)), axis=0).view(type(self))
+
+    def __ior__(self, other: BSplineLike | BezierCubicLike) -> Self:  # type: ignore[override]
+        res = self.__or__(other)
+        if res is NotImplemented:
+            return NotImplemented
+        return res
 
     def flip(self) -> Self:
         return self.__class__([curve.flip() for curve in reversed(self)])
@@ -925,7 +961,7 @@ class BSpline[BCubicType: BezierCubic](np.ndarray[tuple[int, 4, 2], np.dtype[np.
         return [BSpline(_) for _ in beziers]
 
     def split(self, split_coord: PointArrayLike | None = None, u: Float1DArrayLike | None = None) -> BSpline:
-        return BSpline(itertools.chain(*self.split_into_multiple_bsplines(split_coord, u)))
+        return BSpline(list(itertools.chain(*self.split_into_multiple_bsplines(split_coord, u))))
 
     ############################
     ##   Pydantic integration ##

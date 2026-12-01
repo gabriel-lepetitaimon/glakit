@@ -20,6 +20,7 @@ from .geometry import (
     PointLikeStrict,
     Rect,
     RectLike,
+    as_point,
     minimal_dtype,
 )
 from .safe_import import import_cv2
@@ -242,7 +243,7 @@ class Transform(abc.ABC):
     def __call__(self, src: PointArrayLikeStrict) -> PointArray[Any]: ...
     def __call__(self, src: PointArrayLike) -> Point | PointArray[Any]:
         try:
-            pt = Point.as_point(src, copy=False)
+            pt = as_point(src, copy=False)
             return self.transform(pt)[0]
         except (ValueError, TypeError):
             return self.transform(src)
@@ -812,7 +813,7 @@ class AffineTransform(Transform):
     def __init__(self, H: npt.NDArray[np.floating], t: PointLike) -> None:
         assert H.shape == (2, 2), "H must be a 2x2 matrix"
         self.H = H.astype(np.float64)
-        self.t = Point.as_point(t)
+        self.t = as_point(t)
         super().__init__()
 
     def _to_dict(self) -> dict[str, Any]:
@@ -852,7 +853,7 @@ class AffineTransform(Transform):
             The corresponding affine transformation.
         """
         R = AffineTransform.rotation_matrix(-theta, deg=True)
-        center_pt = Point.as_point(center)
+        center_pt = as_point(center)
         t = center_pt - R @ center_pt
         return AffineTransform(R, t)
 
@@ -971,7 +972,7 @@ class FlipTransform(AffineTransform):
         """
         self.horizontal = horizontal
         self.vertical = vertical
-        self.center = Point.as_point(center)
+        self.center = as_point(center)
         super().__init__(
             H=np.diag([1 - 2 * vertical, 1 - 2 * horizontal]),
             t=Point(2 * vertical * self.center.y, 2 * horizontal * self.center.x),
@@ -1052,7 +1053,7 @@ class SimilarityTransform(AffineTransform):
             The translation vector. Default is None (no translation).
         """
         assert s > 0, "s must be positive"
-        self.t = Point.as_point(t) if t is not None else Point.origin()
+        self.t = as_point(t) if t is not None else Point.origin()
         self.r = r
         self.s = s
         super().__init__(SimilarityTransform.rotation_scale_matrix(r, s), self.t)
@@ -1074,8 +1075,8 @@ class SimilarityTransform(AffineTransform):
         assert src.shape == dst.shape, "src and dst must have the same shape"
         assert len(src) >= 2, "At least 2 points are required to fit a similarity transform"
 
-        src_barycenter = Point.as_point(np.mean(src, axis=0))
-        dst_barycenter = Point.as_point(np.mean(dst, axis=0))
+        src_barycenter = as_point(np.mean(src, axis=0))
+        dst_barycenter = as_point(np.mean(dst, axis=0))
         src_, dst_ = src - src_barycenter.view(np.ndarray), dst - dst_barycenter.view(np.ndarray)
 
         src_norm = np.linalg.norm(src_)
@@ -1186,11 +1187,11 @@ class ResizeTranslation(AffineTransform):
         t : PointLike, optional
             The translation vector. If None, no translation is applied.
         """
-        s = Point.as_point(s)
+        s = Point(s, s) if isinstance(s, (int, float)) else as_point(s)
         assert s.y > 0 and s.x > 0, "s must be positive"
 
         self.s = s
-        self.t = Point.as_point(t) if t is not None else Point.origin()
+        self.t = as_point(t) if t is not None else Point.origin()
         super().__init__(self.scale_matrix(self.s), self.t)
 
     def _to_dict(self) -> dict[str, Any]:
@@ -1210,17 +1211,17 @@ class ResizeTranslation(AffineTransform):
         Float2DArray
             The corresponding scaling matrix.
         """
-        return np.diag(Point.as_point(s).view(np.ndarray))  # type: ignore
+        return np.diag(as_point(s).view(np.ndarray))  # type: ignore
 
     @classmethod
     def translate_resize(cls, t: PointLike, s: float | PointLike) -> Self:
-        s = Point.as_point(s)
-        return cls(s, Point.as_point(t) * s)
+        s = as_point(s)
+        return cls(s, as_point(t) * s)
 
     @classmethod
     def resize(cls, s: float | PointLike, center: PointLike = (0, 0)) -> Self:
-        s = Point.as_point(s)
-        return cls(s, Point.as_point(center) * (1 - s))
+        s = as_point(s)
+        return cls(s, as_point(center) * (1 - s))
 
     @classmethod
     def fit(cls, src: PointArrayLike, dst: PointArrayLike, *, uniform_scale: bool = True) -> tuple[Self, float]:
@@ -1267,8 +1268,8 @@ class ResizeTranslation(AffineTransform):
             denom = np.sum(src_centered**2, axis=0)
             s_vec = np.where(denom > 0, np.sum(src_centered * dst_centered, axis=0) / denom, 1.0)
             t_vec = dst_mean - s_vec * src_mean
-            s = Point.as_point(s_vec)
-            t = Point.as_point(t_vec)
+            s = as_point(s_vec)
+            t = as_point(t_vec)
 
         error = np.sum((dst_arr - (s.view(np.ndarray) * src_arr + t.view(np.ndarray))) ** 2, axis=1)
         return cls(s, t), float(np.mean(error))
@@ -1371,7 +1372,7 @@ class Translation(ResizeTranslation):
     def fit(cls, src: PointArrayLike, dst: PointArrayLike, *, uniform_scale: bool = True) -> tuple[Self, float]:
         src, dst = PointArray.as_array(src), PointArray.as_array(dst)
         diff = (dst - src).view(np.ndarray)
-        t = Point.as_point(np.mean(diff, axis=0))
+        t = as_point(np.mean(diff, axis=0))
         return cls(t), float(np.mean(np.sum((diff - t.view(np.ndarray)) ** 2, axis=1)))
 
     def _warp[DTYPE: np.uint8 | np.float32](

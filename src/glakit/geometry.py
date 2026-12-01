@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import functools
 import math
+import os
+import sys
+import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from types import EllipsisType, GenericAlias
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, overload
@@ -12,11 +15,14 @@ import numpy.typing as npt
 from . import if_none
 from .typing import (
     Bool1DArray,
+    Bool2DArray,
     Float1DArray,
+    Float2DArray,
     FloatPair,
     FloatPairArray,
     FloatPairTuple,
     Int1DArray,
+    Int2DArray,
     IntPair,
     IntPairArray,
     IntPairTuple,
@@ -42,6 +48,15 @@ if TYPE_CHECKING:
     ]:
         """Unified static typing mixin enforcing arithmetic precedence:
         IntPoint < Point < IntRect < Rect < IntPointArray < PointArray.
+
+        - SelfT: The type of the implementing class (e.g., Point, IntPoint, Rect, IntRect, etc.)
+        - FloatSelfT: The type of the implementing class with float coordinates (e.g., Point, Rect, PointArray).
+        - IntRectT: The type of the integer rectangle (e.g., IntRect).
+        - FloatRectT: The type of the floating-point rectangle (e.g., Rect).
+        - IntArrayT: The type of the integer array (e.g., IntPointArray).
+        - FloatArrayT: The type of the floating-point array (e.g., PointArray).
+        - IntOtherT: The type of other integer-like objects (e.g., int, np.integer).
+        - FloatOtherT: The type of other float-like objects (e.g., float, np.floating).
         """
 
         @overload
@@ -185,92 +200,135 @@ if TYPE_CHECKING:
         def __rmod__(self, other: Any) -> Any: ...
 
         @overload
-        def __truediv__(self, other: IntRectT | FloatRectT) -> FloatRectT: ...
+        def __truediv__(self, other: IntOtherT | FloatOtherT) -> FloatSelfT: ...
         @overload
         def __truediv__(self, other: IntArrayT | FloatArrayT) -> FloatArrayT: ...
         @overload
-        def __truediv__(self, other: IntOtherT | FloatOtherT) -> FloatSelfT: ...
+        def __truediv__(self, other: IntRectT | FloatRectT) -> FloatRectT: ...
         def __truediv__(self, other: Any) -> Any: ...
 
         @overload
-        def __rtruediv__(self, other: IntRectT | FloatRectT) -> FloatRectT: ...
+        def __rtruediv__(self, other: IntOtherT | FloatOtherT) -> FloatSelfT: ...
         @overload
         def __rtruediv__(self, other: IntArrayT | FloatArrayT) -> FloatArrayT: ...
         @overload
-        def __rtruediv__(self, other: IntOtherT | FloatOtherT) -> FloatSelfT: ...
+        def __rtruediv__(self, other: IntRectT | FloatRectT) -> FloatRectT: ...
         def __rtruediv__(self, other: Any) -> Any: ...
 
         def __neg__(self) -> Self: ...
         def __pos__(self) -> Self: ...
         def __abs__(self) -> Self: ...
 
-    class _PointIndexMixin[CoordT, SliceArrT, PointArr1T, Arr2DT]:
-        """Static typing mixin for Point and IntPoint indexing."""
+    class _ImmutableOpsMixin:
+        """Forbid in-place arithmetic operators statically on immutable types (Point, IntPoint, Rect, IntRect)."""
+
+        def __iadd__(self, other: Never) -> Never: ...
+        def __isub__(self, other: Never) -> Never: ...
+        def __imul__(self, other: Never) -> Never: ...
+        def __itruediv__(self, other: Never) -> Never: ...
+        def __ifloordiv__(self, other: Never) -> Never: ...
+        def __imod__(self, other: Never) -> Never: ...
+
+    class _MutableInPlaceOpsMixin[AllowedOtherT, TrueDivOtherT]:
+        """Static typing mixin restricting in-place arithmetic operators to compatible dtypes."""
+
+        def __iadd__(self, other: AllowedOtherT) -> Self: ...
+        def __isub__(self, other: AllowedOtherT) -> Self: ...
+        def __imul__(self, other: AllowedOtherT) -> Self: ...
+        def __ifloordiv__(self, other: AllowedOtherT) -> Self: ...
+        def __imod__(self, other: AllowedOtherT) -> Self: ...
+        def __itruediv__(self, other: TrueDivOtherT) -> Self: ...
+
+    type NEW_AXIS = None
+    type IntLike = int | np.integer[Any]
+    type SliceLike = slice | Bool1DArray | Int1DArray | list[int]
+    type AxisIndex = IntLike | SliceLike | EllipsisType
+
+    class _PointIndexMixin[CoordT, SliceArrT, PointArr1T, Arr2DT, MatArrT]:
+        """Static typing mixin for Point and IntPoint indexing.
+        CoordT: The type of the coordinate values (e.g., float, int, etc.)
+        SliceArrT: The type of the array returned when slicing (e.g., Float1DArray, Int1DArray, etc.)
+        PointArr1T: The 2D array type returned when adding a new axis in front (e.g., FloatPairArray[Literal[1]])
+        Arr2DT: The 2D array type returned when slicing and adding a new axis (e.g., Float2DArray[Literal[1,2],Literal[1,2]])
+        MatArrT: The type of the matrix array returned when indexing with a matrix (e.g., PointMap[Literal[1], Literal[1]])
+        """
 
         @overload
-        def __getitem__(self, key: int | np.integer[Any]) -> CoordT: ...
+        def __getitem__(self, key: IntLike) -> CoordT: ...  # pyright: ignore[reportOverlappingOverload]
         @overload
-        def __getitem__(self, key: slice | Bool1DArray | Int1DArray) -> SliceArrT: ...
-        @overload
-        def __getitem__(self, key: None | tuple[None, slice | EllipsisType]) -> PointArr1T: ...
+        def __getitem__(self, key: SliceLike) -> SliceArrT: ...
         @overload
         def __getitem__(
             self,
-            key: tuple[None, int | np.integer[Any]] | tuple[slice | EllipsisType | int | np.integer[Any], None],
+            key: NEW_AXIS | tuple[NEW_AXIS, EllipsisType],
+        ) -> PointArr1T: ...
+        @overload
+        def __getitem__(
+            self,
+            key: tuple[SliceLike | EllipsisType, NEW_AXIS] | tuple[NEW_AXIS, SliceLike],
         ) -> Arr2DT: ...
+        @overload
+        def __getitem__(
+            self,
+            key: tuple[NEW_AXIS, NEW_AXIS]
+            | tuple[EllipsisType, NEW_AXIS, NEW_AXIS]
+            | tuple[NEW_AXIS, NEW_AXIS, EllipsisType],
+        ) -> MatArrT: ...
+        @overload
+        def __getitem__(self, key: Any) -> np.ndarray[Any, Any]: ...
         def __getitem__(self, key: Any) -> Any: ...
 
-    class _PointArrayMixin[PointT, SelfT, PointLikeT, ArrayLikeT, CoordT, ColArrT, MatArrT, PointMap]:
-        """Static typing mixin for PointArray and IntPointArray indexing and iteration."""
+    class _PointArrayMixin[PointT, SelfT, PointLikeT, ArrayLikeT, CoordT, ColArrT, MatArrT, PointMapT]:
+        """Static typing mixin for PointArray and IntPointArray indexing and iteration.
+        PointT: Point type returned when indexing a single row (Point | IntPoint).
+        SelfT: Array type returned when slicing/masking rows (e.g. PointArray[Any]).
+        PointLikeT: Accepted scalar point input for row assignment.
+        ArrayLikeT: Accepted array input for slice assignment.
+        CoordT: Scalar coordinate type returned by 2D integer indexing (float | int).
+        ColArrT: 1D array returned when extracting a single column or row slice (Float1DArray | Int1DArray).
+        MatArrT: 2D array returned when sub-slicing columns (FloatPairArray | IntPairArray).
+        PointMapT: 3D vector field type returned when inserting a new axis (PointMap | IntPointMap).
+        """
 
         @overload
-        def __getitem__(self, key: int | np.integer[Any]) -> PointT: ...
+        def __getitem__(self, key: tuple[IntLike, IntLike]) -> CoordT: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def __getitem__(self, key: IntLike) -> PointT: ...
         @overload
         def __getitem__(
             self,
-            key: slice
-            | Bool1DArray
-            | Int1DArray
-            | list[int]
-            | EllipsisType
-            | tuple[slice | Bool1DArray | Int1DArray | EllipsisType, slice | EllipsisType]
-            | tuple[None, int]
-            | tuple[int, None],
+            key: SliceLike | EllipsisType | tuple[SliceLike | EllipsisType, slice | EllipsisType],
         ) -> SelfT: ...
         @overload
         def __getitem__(
             self,
-            key: None
-            | tuple[None, slice | Bool1DArray | Int1DArray | list[int] | EllipsisType]
-            | tuple[None, slice | Bool1DArray | Int1DArray | list[int], slice]
-            | tuple[slice | Bool1DArray | Int1DArray | list[int], None]
-            | tuple[slice | Bool1DArray | Int1DArray | list[int], None, slice],
-        ) -> PointMap: ...
-        @overload
-        def __getitem__(self, key: tuple[int | np.integer[Any], int | np.integer[Any]]) -> CoordT: ...
+            key: tuple[SliceLike | EllipsisType, IntLike] | tuple[IntLike, slice | EllipsisType],
+        ) -> ColArrT: ...
         @overload
         def __getitem__(
             self,
-            key: tuple[slice | Bool1DArray | Int1DArray | EllipsisType, int | np.integer[Any]]
-            | tuple[int | np.integer[Any], slice | EllipsisType],
-        ) -> ColArrT: ...
+            key: NEW_AXIS
+            | tuple[NEW_AXIS, SliceLike | EllipsisType]
+            | tuple[NEW_AXIS, SliceLike, slice]
+            | tuple[SliceLike | EllipsisType, NEW_AXIS]
+            | tuple[SliceLike, NEW_AXIS, slice],
+        ) -> PointMapT: ...
+        @overload
+        def __getitem__(self, key: Any) -> np.ndarray[Any, Any]: ...
         def __getitem__(self, key: Any) -> Any: ...
 
         @overload
-        def __setitem__(self, key: int | np.integer[Any], value: PointLikeT) -> None: ...
+        def __setitem__(self, key: IntLike, value: PointLikeT) -> None: ...
         @overload
         def __setitem__(
             self,
-            key: slice | Bool1DArray | Int1DArray | Sequence[int] | EllipsisType | tuple[EllipsisType, slice],
+            key: SliceLike | EllipsisType | tuple[EllipsisType, slice],
             value: ArrayLikeT | PointLikeT,
         ) -> None: ...
         @overload
         def __setitem__(
             self,
-            key: tuple[
-                int | np.integer[Any] | slice | Bool1DArray | Int1DArray | EllipsisType,
-                int | np.integer[Any] | slice | EllipsisType,
-            ],
+            key: tuple[IntLike | SliceLike | EllipsisType, IntLike | slice | EllipsisType],
             value: CoordT | ColArrT | MatArrT,
         ) -> None: ...
         def __setitem__(self, key: Any, value: Any) -> None: ...
@@ -278,70 +336,68 @@ if TYPE_CHECKING:
         def __iter__(self) -> Iterator[PointT]: ...
 
     class _PointMapMixin[PointT, RowArrayT, SelfT, PointLikeT, ArrayLikeT, MapLikeT, CoordT, Field2DArrT]:
-        """Static typing mixin for PointMap, IntPointMap, and VectorMap indexing and reductions."""
+        """Static typing mixin for PointMap, IntPointMap, and VectorMap indexing.
+
+        - PointT: Point type returned when indexing a single (y, x) cell (e.g. Point).
+        - RowArrayT: 1D point array type returned when indexing a row or column (e.g. PointArray[Any]).
+        - SelfT: Map type returned when slicing/masking spatial axes (e.g. PointMap[Any, Any]).
+        - PointLikeT: Accepted point input for single-cell assignment.
+        - ArrayLikeT: Accepted array input for row/column assignment.
+        - MapLikeT: Accepted map input for 2D slice assignment.
+        - CoordT: Scalar coordinate type returned by 3D integer indexing (float | int).
+        - Field2DArrT: 2D scalar field returned when indexing a single coordinate channel (e.g., pm[..., 0]).
+        """
 
         @overload
-        def __getitem__(self, key: int | np.integer[Any]) -> RowArrayT: ...
+        def __getitem__(self, key: tuple[IntLike, IntLike, IntLike]) -> CoordT: ...  # pyright: ignore[reportOverlappingOverload]
         @overload
-        def __getitem__(
-            self, key: slice | Bool1DArray | Int1DArray | list[int] | EllipsisType | tuple[EllipsisType, slice]
-        ) -> SelfT: ...
+        def __getitem__(self, key: tuple[IntLike, IntLike]) -> PointT: ...
         @overload
-        def __getitem__(self, key: tuple[int | np.integer[Any], int | np.integer[Any]]) -> PointT: ...
+        def __getitem__(self, key: IntLike | tuple[SliceLike, IntLike] | tuple[IntLike, SliceLike]) -> RowArrayT: ...
         @overload
         def __getitem__(
             self,
-            key: tuple[slice | Bool1DArray | Int1DArray, int | np.integer[Any]]
-            | tuple[int | np.integer[Any], slice | Bool1DArray | Int1DArray],
-        ) -> RowArrayT: ...
+            key: tuple[EllipsisType, IntLike] | tuple[SliceLike | EllipsisType, SliceLike | EllipsisType, IntLike],
+        ) -> Field2DArrT: ...
         @overload
         def __getitem__(
-            self, key: tuple[slice | Bool1DArray | Int1DArray, slice | Bool1DArray | Int1DArray | EllipsisType]
+            self,
+            key: SliceLike | EllipsisType | tuple[SliceLike, SliceLike],
         ) -> SelfT: ...
         @overload
-        def __getitem__(
-            self, key: tuple[int | np.integer[Any], int | np.integer[Any], int | np.integer[Any]]
-        ) -> CoordT: ...
-        @overload
-        def __getitem__(
-            self, key: tuple[EllipsisType, int | np.integer[Any]] | tuple[Any, Any, int | np.integer[Any]]
-        ) -> Field2DArrT: ...
+        def __getitem__(self, key: Any) -> np.ndarray[Any, Any]: ...
         def __getitem__(self, key: Any) -> Any: ...
 
         @overload
-        def __setitem__(self, key: tuple[int | np.integer[Any], int | np.integer[Any]], value: PointLikeT) -> None: ...
+        def __setitem__(self, key: tuple[IntLike, IntLike], value: PointLikeT) -> None: ...
         @overload
-        def __setitem__(self, key: int | np.integer[Any], value: ArrayLikeT | PointLikeT) -> None: ...
+        def __setitem__(self, key: IntLike, value: ArrayLikeT | PointLikeT) -> None: ...
         @overload
         def __setitem__(
             self,
-            key: slice
-            | EllipsisType
-            | tuple[slice | Bool1DArray | Int1DArray | EllipsisType, slice | Bool1DArray | Int1DArray | EllipsisType],
+            key: SliceLike | EllipsisType | tuple[SliceLike | EllipsisType, SliceLike | EllipsisType],
             value: MapLikeT | ArrayLikeT | PointLikeT | CoordT,
         ) -> None: ...
         @overload
         def __setitem__(
             self,
-            key: tuple[EllipsisType, int | np.integer[Any]]
-            | tuple[Any, Any, int | np.integer[Any]]
-            | tuple[int | np.integer[Any], int | np.integer[Any], int | np.integer[Any]],
+            key: tuple[EllipsisType, IntLike] | tuple[AxisIndex, AxisIndex, IntLike] | tuple[IntLike, IntLike, IntLike],
             value: Field2DArrT | RowArrayT | CoordT,
         ) -> None: ...
         def __setitem__(self, key: Any, value: Any) -> None: ...
 
     class _RectIndexMixin[PointT, CoordT]:
         """Static typing mixin for Rect and IntRect indexing.
-        PointT: The type of the point returned when indexing (e.g., Point, IntPoint, etc.).
-        CoordT: The type of the coordinate values (e.g., float, int, etc.).
+        PointT: Corner point type returned when indexing row 0 (p0) or 1 (p1) (Point | IntPoint).
+        CoordT: Scalar coordinate type returned when indexing (corner, axis) (float | int).
         """
 
         @overload
-        def __getitem__(self, key: int | np.integer[Any]) -> PointT: ...
+        def __getitem__(self, key: tuple[IntLike, IntLike]) -> CoordT: ...  # type: ignore
         @overload
-        def __getitem__(self, key: tuple[int | np.integer[Any], int | np.integer[Any]]) -> CoordT: ...
+        def __getitem__(self, key: IntLike) -> PointT: ...
         @overload
-        def __getitem__(self, key: Any) -> Any: ...
+        def __getitem__(self, key: Any) -> np.ndarray[Any, Any]: ...
         def __getitem__(self, key: Any) -> Any: ...
 
     class _RectSetOpsMixin[IntOtherT, FloatOtherT, FloatSelfT]:
@@ -378,6 +434,12 @@ else:
             return cls
 
     class _GeomOpsMixin(_NoOpTypingMixin):
+        pass
+
+    class _ImmutableOpsMixin:
+        pass
+
+    class _MutableInPlaceOpsMixin(_NoOpTypingMixin):
         pass
 
     class _FloatOpsMixin(_NoOpTypingMixin):
@@ -485,6 +547,31 @@ def minimal_dtype(obj: Any, min_dtype: np.dtype[Any] | None = None) -> np.dtype[
             return min_dtype_
 
 
+_SKIP_FILES = {os.path.realpath(__file__), __file__}
+
+
+class _forward_warnings:
+    """Capture NumPy C-level warnings and re-emit them pointing to the first caller outside this module."""
+
+    def __enter__(self) -> Self:
+        self._cm = warnings.catch_warnings(record=True)
+        self._caught = self._cm.__enter__()
+        warnings.simplefilter("always", RuntimeWarning)
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self._cm.__exit__(*args)
+        if not self._caught:
+            return
+        frame = sys._getframe(1)
+        stacklevel = 2
+        while frame.f_back is not None and os.path.realpath(frame.f_code.co_filename) in _SKIP_FILES:
+            frame = frame.f_back
+            stacklevel += 1
+        for w in self._caught:
+            warnings.warn(w.message, w.category, stacklevel=stacklevel)
+
+
 #######################################################
 #    === POINTS: _BasePoint, Point, IntPoint) ===
 #######################################################
@@ -555,7 +642,8 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
 
     @classmethod
     def _wrap_as_point(cls, arr: np.ndarray) -> Self:
-        pt = arr.astype(cls._DTYPE, copy=False)
+        with _forward_warnings():
+            pt = arr.astype(cls._DTYPE, copy=False)
         if pt is not arr:
             pt.flags.writeable = False
         return pt.view(cls)
@@ -590,7 +678,8 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
                 pt_cls = _BasePoint.by_dtype(dt)
                 args.append(pt_cls.as_point(item, copy=False).view(np.ndarray))
 
-        result = getattr(ufunc, method)(*args, **kwargs)
+        with _forward_warnings():
+            result = getattr(ufunc, method)(*args, **kwargs)
 
         if result is NotImplemented:
             return NotImplemented
@@ -608,8 +697,10 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
             if isinstance(result, _BasePoint) and result.shape != (2,):
                 if result.ndim == 2 and result.shape[1] == 2:
                     arr_cls = _BasePointArray.by_dtype(self._DTYPE)
-                    # Copy to ensure immutability and correct view type for PointArray
                     return result.view(np.ndarray).copy().view(arr_cls)
+                if result.ndim == 3 and result.shape[2] == 2:
+                    map_cls = _BasePointMap.by_dtype(self._DTYPE)
+                    return result.view(np.ndarray).copy().view(map_cls)
                 return result.view(np.ndarray)
             return result
 
@@ -628,6 +719,10 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
     def __hash__(self) -> int:  # type: ignore
         arr = self.view(np.ndarray)
         return hash((float(arr[0]), float(arr[1])))
+
+    def is_nan(self) -> bool:
+        arr = self.view(np.ndarray)
+        return bool(np.isnan(arr).any())
 
     def as_int(self) -> IntPoint:
         """Convert the point to an IntPoint by rounding the coordinates."""
@@ -702,6 +797,8 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
 
     def normalized(self) -> Point:
         n = self.norm
+        if self.is_nan():
+            return self.as_float()
         return Point.origin() if n == 0 else (self / n).view(Point)
 
     def rotate(self, angle: float, mode: Literal["deg", "rad"] = "rad") -> Point:
@@ -715,9 +812,9 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
         return type(self)(-x, y)
 
     @overload
-    def distance(self, other: AnyPointLikeStrict) -> float: ...
+    def distance(self, other: AnyPointLikeStrict) -> float: ...  # type: ignore
     @overload
-    def distance(self, other: PointArrayLikeStrict) -> Float1DArray: ...
+    def distance(self, other: PointArrayLike) -> Float1DArray: ...
     def distance(self, other: PointArrayLike) -> float | Float1DArray:
         try:
             other_pt = Point.as_point(other, copy=False).view(np.ndarray)
@@ -763,6 +860,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
 
 
 class Point(
+    _ImmutableOpsMixin,
     _GeomOpsMixin[
         "Point",
         "Point",
@@ -773,7 +871,13 @@ class Point(
         "PointLike | float",
         "PointLike | float",
     ],
-    _PointIndexMixin[float, Float1DArray, "PointArray[Literal[1]]", FloatPairArray],
+    _PointIndexMixin[
+        float,
+        Float1DArray,
+        "PointArray[Literal[1]]",
+        Float2DArray[Literal[1, 2], Literal[1, 2]],
+        "PointMap[Literal[1], Literal[1]]",
+    ],
     _BasePoint[np.float64, float],
 ):
     """Immutable 2D floating-point Point (y, x)."""
@@ -808,9 +912,6 @@ class Point(
     def __repr__(self) -> str:
         return f"Point(y={self.y:.1f}, x={self.x:.1f})"
 
-    def is_nan(self) -> bool:
-        return math.isnan(self.y) or math.isnan(self.x)
-
     def as_float(self) -> Point:
         return self
 
@@ -834,6 +935,7 @@ class Point(
 
 
 class IntPoint(
+    _ImmutableOpsMixin,
     _GeomOpsMixin[
         "IntPoint",
         "Point",
@@ -844,7 +946,13 @@ class IntPoint(
         "IntPointLikeStrict | int",
         "PointLike | float",
     ],
-    _PointIndexMixin[int, Int1DArray, "IntPointArray[Literal[1]]", IntPairArray],
+    _PointIndexMixin[
+        int,
+        Int1DArray,
+        "IntPointArray[Literal[1]]",
+        Int2DArray[Literal[1, 2], Literal[1, 2]],
+        "IntPointMap[Literal[1], Literal[1]]",
+    ],
     _BasePoint[np.int64, int],
 ):
     """Immutable 2D integer Point (y, x)."""
@@ -911,6 +1019,10 @@ class _BasePointArray[
     @classmethod
     def empty(cls) -> Self:
         return np.empty((0, 2), dtype=cls._DTYPE).view(cls)
+
+    @classmethod
+    def zeros(cls, n: int) -> Self:
+        return np.zeros((n, 2), dtype=cls._DTYPE).view(cls)
 
     @classmethod
     def by_dtype(cls, dtype: npt.DTypeLike) -> type[_BasePointArray[Any, Any, Any]]:
@@ -992,7 +1104,9 @@ class _BasePointArray[
                 x.view(np.ndarray) if isinstance(x, (_BasePointArray, _BasePoint)) else x for x in kwargs["out"]
             )
 
-        result = getattr(ufunc, method)(*args, **kwargs)
+        with _forward_warnings():
+            result = getattr(ufunc, method)(*args, **kwargs)
+
         if result is NotImplemented:
             return NotImplemented
         if isinstance(result, tuple):
@@ -1003,13 +1117,23 @@ class _BasePointArray[
 
         def __getitem__(self, key):
             result = super().__getitem__(key)
-            if isinstance(result, np.ndarray) and result.shape == (2,) and not isinstance(key, tuple):
+            if not isinstance(result, np.ndarray):
+                return result
+
+            dims = tuple(k for k in (key if isinstance(key, tuple) else (key,)) if k is not None)  # Remove 'None' dims
+            is_row_only = (
+                len(dims) <= 1  # Coordinate axis (axis 1) is not indexed (e.g., pts[0], pts[1:3], pts[mask])
+                or dims[-1] is ...  # Coordinate axis is preserved at the end via Ellipsis (e.g., pts[0, ...])
+                or (isinstance(dims[-1], slice) and dims[-1] == slice(None))  # Coord axis is taken in full [:]
+            )
+
+            if is_row_only and result.shape == (2,):
                 return self._POINT_CLS._wrap_as_point(result.copy())
             if isinstance(result, _BasePointArray):
-                if result.ndim == 3 and result.shape[2] == 2:
+                if is_row_only and result.ndim == 3 and result.shape[2] == 2:
                     map_cls = _BasePointMap.by_dtype(self._DTYPE)
                     return result.view(map_cls)
-                if result.ndim != 2 or result.shape[1] != 2:
+                if not is_row_only or result.ndim != 2 or result.shape[1] != 2:
                     return result.view(np.ndarray)
             return result
 
@@ -1023,14 +1147,96 @@ class _BasePointArray[
     if TYPE_CHECKING:
 
         @overload
-        def mean(self, axis: Literal[0]) -> Point: ...
+        def mean(self, axis: Literal[0, -2]) -> Point: ...
         @overload
-        def mean(self, axis: Literal[1]) -> np.ndarray[tuple[N], np.dtype[DTypeT]]: ...
+        def mean(self, axis: Literal[1, -1]) -> np.ndarray[tuple[N], np.dtype[np.float64]]: ...
         @overload
-        def mean(self, axis: None = None) -> np.floating[Any]: ...
+        def mean(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def mean(
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
         def mean(  # pyright: ignore[reportIncompatibleMethodOverride]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
+
+        @overload
+        def var(self, axis: Literal[0, -2]) -> Point: ...
+        @overload
+        def var(self, axis: Literal[1, -1]) -> np.ndarray[tuple[N], np.dtype[np.float64]]: ...
+        @overload
+        def var(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def var(
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
+        def var(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> Any: ...
+
+        @overload
+        def std(self, axis: Literal[0, -2]) -> Point: ...
+        @overload
+        def std(self, axis: Literal[1, -1]) -> np.ndarray[tuple[N], np.dtype[np.float64]]: ...
+        @overload
+        def std(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def std(
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
+        def std(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> Any: ...
+
+        @overload
+        def sum(self, axis: Literal[0, -2]) -> PointT: ...
+        @overload
+        def sum(self, axis: Literal[1, -1]) -> np.ndarray[tuple[N], np.dtype[DTypeT]]: ...
+        @overload
+        def sum(self, axis: None = None) -> DTypeT: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def sum(
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> np.ndarray[Any, np.dtype[DTypeT]]: ...
+        def sum(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> Any: ...
+
+    else:
+
+        def _reduce_points(
+            self,
+            method_name: str,
+            axis: Any = None,
+            *,
+            out: Any = None,
+            keepdims: bool = False,
+            float_result: bool = False,
+            **kwargs: Any,
+        ) -> Any:
+            kwargs = {k: v for k, v in kwargs.items() if v is not np._NoValue}
+            res = getattr(self.view(np.ndarray), method_name)(axis=axis, out=out, keepdims=keepdims, **kwargs)
+            if out is None and not keepdims and axis in (0, -2) and isinstance(res, np.ndarray) and res.shape == (2,):
+                pt_cls = Point if float_result else self._POINT_CLS
+                return pt_cls._wrap_as_point(res)
+            return res
+
+        # fmt: off
+        def mean(self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_points("mean", axis=axis, dtype=dtype, out=out, keepdims=keepdims, float_result=True, where=where)
+
+        def std(self, axis: Any = None, dtype: Any = None, out: Any = None, ddof: int = 0, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_points("std", axis=axis, dtype=dtype, out=out, ddof=ddof, keepdims=keepdims, float_result=True, where=where)
+
+        def var(self, axis: Any = None, dtype: Any = None, out: Any = None, ddof: int = 0, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_points("var", axis=axis, dtype=dtype, out=out, ddof=ddof, keepdims=keepdims, float_result=True, where=where)
+
+        def sum(self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, initial: Any = np._NoValue, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_points("sum", axis=axis, dtype=dtype, out=out, keepdims=keepdims, initial=initial, where=where)
+        # fmt: on
+
+    def __bool__(self) -> bool:
+        return len(self) > 0
 
     @property
     def T(self) -> np.ndarray[tuple[Literal[2], N], np.dtype[DTypeT]]:  # type: ignore[override]
@@ -1058,11 +1264,30 @@ class _BasePointArray[
     def __str__(self) -> str:
         return f"[{', '.join(str(p) for p in self)}]"
 
+    def has_nan(self) -> bool:
+        return np.isnan(self.view(np.ndarray)).any()
+
+    def drop_nan(self) -> Self:
+        """Return a copy/subset containing only points with finite (non-NaN) coordinates."""
+        arr = self.view(np.ndarray)
+        mask = ~np.isnan(arr).any(axis=1)
+        return arr[mask].view(type(self))
+
     @overload
-    def distance(self, other: AnyPointLikeStrict) -> Float1DArray: ...
+    def distance(self, other: AnyPointLikeStrict) -> Float1DArray[N]: ...
     @overload
-    def distance(self, other: PointArrayLikeStrict) -> FloatPairArray: ...
-    def distance(self, other: PointArrayLike) -> Float1DArray | FloatPairArray:
+    def distance(self, other: PointArrayLikeStrict) -> FloatPairArray[N]: ...
+    def distance(self, other: PointArrayLike) -> Float1DArray[N] | FloatPairArray[N]:
+        """
+        Compute the Euclidean distance from each point in this array to `other`.
+
+        Returns
+        -------
+        np.ndarray
+            The distance(s) between the points. The shape of the returned array depends on the input:
+            - If `other` is a single point, the result is a 1D array of shape (N,).
+            - If `other` is a PointArray of the same length, the result is a 2D array of shape (N, 2).
+        """
         try:
             other_pt = Point.as_point(other, copy=False).view(np.ndarray)
             diff = self.view(np.ndarray) - other_pt
@@ -1075,17 +1300,44 @@ class _BasePointArray[
             except (ValueError, TypeError):
                 raise TypeError("distance() expects a PointLike or PointArrayLike input")
 
-    def angle(self) -> Float1DArray:
+    @overload
+    def distance_matrix(self, other: PointArrayLike) -> Float2DArray[N, Any]: ...
+    @overload
+    def distance_matrix(self, other: None = None) -> Float2DArray[N, N]: ...
+    def distance_matrix(self, other: PointArrayLike | None = None) -> Float2DArray[N, Any] | Float2DArray[N, N]:
+        """
+        Compute the pairwise Euclidean distance matrix between points in this array and `other`.
+
+        Returns
+        -------
+        np.ndarray
+            A 2D array of shape (N, M) where N is the number of points in this array and M is the number of points in `other`.
+            If `other` is None, computes the distance matrix within this array (shape (N, N)).
+        """
+        arr = self.view(np.ndarray)
+        if other is None:
+            arr = self.view(np.ndarray)
+            dist_matrix = np.zeros((len(arr), len(arr)), dtype=np.float64)
+            triu_idxs = np.triu_indices(len(arr), k=1)  # Compute on triu of the distance matrix
+            diff = arr[triu_idxs[0]] - arr[triu_idxs[1]]
+            dist_matrix[triu_idxs] = np.hypot(diff[:, 0], diff[:, 1])
+            dist_matrix += dist_matrix.T  # Fill in the lower triangle
+            return dist_matrix  # type: ignore
+        else:
+            other_arr = PointArray.as_array(other, copy=False).view(np.ndarray)
+            return np.hypot(arr[:, np.newaxis, 0] - other_arr[:, 0], arr[:, np.newaxis, 1] - other_arr[:, 1])
+
+    def angle(self) -> Float1DArray[N]:
         arr = self.view(np.ndarray)
         return np.arctan2(arr[:, 0], arr[:, 1])
 
     @property
-    def norm(self) -> Float1DArray:
+    def norm(self) -> Float1DArray[N]:
         arr = self.view(np.ndarray)
         return np.hypot(arr[:, 0], arr[:, 1])
 
     @property
-    def sqr_norm(self) -> np.ndarray[tuple[N], np.dtype[np.float64]]:
+    def sqr_norm(self) -> Float1DArray[N]:
         arr = self.view(np.ndarray)
         return arr[:, 0] ** 2 + arr[:, 1] ** 2
 
@@ -1111,31 +1363,56 @@ class _BasePointArray[
             return out
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointArray)
-        r = np.round(self.view(np.ndarray), decimals=decimals)
-        if decimals <= 0:
-            return r.astype(np.int64).view(IntPointArray)
-        return r.astype(self._DTYPE).view(type(self))
+        with _forward_warnings():
+            r = np.round(self.view(np.ndarray), decimals=decimals)
+            if decimals <= 0:
+                return r.astype(np.int64).view(IntPointArray)
+            return r.astype(self._DTYPE).view(type(self))
 
     def ceil(self) -> IntPointArray[N]:
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointArray)
-        return np.ceil(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
+        with _forward_warnings():
+            return np.ceil(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
 
     def floor(self) -> IntPointArray[N]:
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointArray)
-        return np.floor(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
+        with _forward_warnings():
+            return np.floor(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
 
     def as_int(self) -> _BasePointArray[N, np.int64, IntPoint]:
-        if np.issubdtype(self._DTYPE.type, np.floating):
-            return np.rint(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
-        else:
+        if np.issubdtype(self._DTYPE.type, np.integer):
             return self.view(IntPointArray)
+        with _forward_warnings():
+            return np.rint(self.view(np.ndarray)).astype(np.int64).view(IntPointArray)
 
     def as_float(self) -> _BasePointArray[N, np.float64, Point]:
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.view(np.ndarray).astype(np.float64, copy=True).view(PointArray)
         return self.view(np.ndarray).astype(np.float64, copy=True).view(PointArray)
+
+    def concat(self, *others: PointArrayLike) -> _BasePointArray[Any, Any, Any]:
+        if len(others) == 0:
+            return self.copy().view(type(self))
+        return type(self).concatenate((self, *others))
+
+    def diff(self, n: int = 1) -> Self:
+        arr = self.view(np.ndarray)
+        if n < 1:
+            raise ValueError(f"Invalid n {n} for diff()")
+        diffed = np.diff(arr, n=n, axis=0)
+        return diffed.view(type(self))
+
+    @classmethod
+    def concatenate(cls, arrays: Iterable[PointArrayLike]) -> _BasePointArray[Any, Any, Any]:
+        items = list(arrays)
+        if len(items) == 0:
+            return cls.empty()
+        target_dtype = maximal_dtype((minimal_dtype(item, cls._DTYPE) for item in items), default=cls._DTYPE)
+        target_cls = cls.by_dtype(target_dtype)
+        parts = [target_cls.as_array(item, copy=False).view(np.ndarray) for item in items]
+        return np.concatenate(parts, axis=0).view(target_cls)
 
     ##############################
     ##   Pydantic integration ##
@@ -1166,6 +1443,7 @@ class _BasePointArray[
 
 
 class PointArray[N: int](
+    _MutableInPlaceOpsMixin["PointArrayLike | float", "PointArrayLike | float"],
     _GeomOpsMixin[
         "PointArray[N]",
         "PointArray[N]",
@@ -1178,7 +1456,7 @@ class PointArray[N: int](
     ],
     _PointArrayMixin[
         Point,
-        "PointArray[N]",
+        "PointArray[Any]",
         "PointLike",
         "PointArrayLike",
         float,
@@ -1193,8 +1471,16 @@ class PointArray[N: int](
     _DTYPE = np.dtype(np.float64)
     _POINT_CLS = Point
 
+    if TYPE_CHECKING:
+
+        def concat(self, *others: PointArrayLike) -> PointArray[Any]: ...
+
+        @classmethod
+        def concatenate(cls, arrays: Iterable[PointArrayLike]) -> PointArray[Any]: ...
+
 
 class IntPointArray[N: int](
+    _MutableInPlaceOpsMixin["IntPointArrayLikeStrict | IntPointLikeStrict | int", Never],
     _GeomOpsMixin[
         "IntPointArray[N]",
         "PointArray[N]",
@@ -1207,7 +1493,7 @@ class IntPointArray[N: int](
     ],
     _PointArrayMixin[
         IntPoint,
-        "IntPointArray[N]",
+        "IntPointArray[Any]",
         "IntPointLike",
         "IntPointArrayLike",
         int,
@@ -1229,7 +1515,24 @@ class IntPointArray[N: int](
             raise TypeError("Non-integer values cannot be cast losslessly to IntPointArray")
         return super().as_array(s, copy=copy)
 
-    if not TYPE_CHECKING:
+    if TYPE_CHECKING:
+
+        @overload
+        def concat(self, *others: IntPointArrayLikeStrict | IntPointLikeStrict) -> IntPointArray[Any]: ...  # type: ignore
+        @overload
+        def concat(self, *others: PointArrayLike) -> PointArray[Any]: ...
+        def concat(self, *others: Any) -> Any: ...
+
+        @classmethod
+        @overload
+        def concatenate(cls, arrays: Iterable[IntPointArrayLikeStrict | IntPointLikeStrict]) -> IntPointArray[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @classmethod
+        @overload
+        def concatenate(cls, arrays: Iterable[PointArrayLike]) -> PointArray[Any]: ...
+        @classmethod
+        def concatenate(cls, arrays: Iterable[Any]) -> Any: ...
+
+    else:
 
         def __setitem__(self, key, value):
             if np.issubdtype(minimal_dtype(value), np.floating):
@@ -1280,6 +1583,8 @@ class _BasePointMap[
         elif isinstance(s, np.ndarray):
             if s.ndim == 3 and s.shape[2] == 2:
                 out = s.astype(cls._DTYPE, copy=copy)
+            elif s.ndim == 2 and s.shape[1] == 2:
+                out = s[None].astype(cls._DTYPE, copy=True)
             elif s.size == 0 and s.ndim == 3 and s.shape[2] == 2:
                 out = np.empty(s.shape, dtype=cls._DTYPE)
             else:
@@ -1345,7 +1650,9 @@ class _BasePointMap[
                 for x in kwargs["out"]
             )
 
-        result = getattr(ufunc, method)(*args, **kwargs)
+        with _forward_warnings():
+            result = getattr(ufunc, method)(*args, **kwargs)
+
         if result is NotImplemented:
             return NotImplemented
         if isinstance(result, tuple):
@@ -1358,7 +1665,13 @@ class _BasePointMap[
             result = super().__getitem__(key)
             if not isinstance(result, np.ndarray):
                 return result
-            is_spatial_only = not isinstance(key, tuple) or (Ellipsis not in key and len(key) <= 2)
+            dims = tuple(k for k in (key if isinstance(key, tuple) else (key,)) if k is not None)  # Remove 'None' dims
+            is_spatial_only = (
+                len(dims) <= 2  # Coordinate axis (axis 2) is not indexed (e.g., pm[0], pm[0, 1], pm[:, :2])
+                or dims[-1] is ...  # Coordinate axis is preserved at the end via Ellipsis (e.g., pm[0, ...])
+                or (isinstance(dims[-1], slice) and dims[-1] == slice(None))  # Coord axis is taken in full [:]
+            )
+
             if result.shape == (2,) and is_spatial_only:
                 return self._POINT_CLS._wrap_as_point(result.copy())
             if result.ndim == 2 and result.shape[1] == 2 and is_spatial_only:
@@ -1375,6 +1688,163 @@ class _BasePointMap[
                 except (ValueError, TypeError):
                     pass
             self.view(np.ndarray)[key] = value
+
+    if TYPE_CHECKING:
+
+        @overload
+        def mean(self, axis: tuple[int, int]) -> Point: ...
+        @overload
+        def mean(self, axis: Literal[0, -3]) -> PointArray[W]: ...
+        @overload
+        def mean(self, axis: Literal[1, -2]) -> PointArray[H]: ...
+        @overload
+        def mean(self, axis: Literal[2, -1]) -> np.ndarray[tuple[H, W], np.dtype[np.floating[Any]]]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def mean(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def mean(
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
+        def mean(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
+        ) -> Any: ...
+
+        @overload
+        def std(self, axis: tuple[int, int]) -> Point: ...
+        @overload
+        def std(self, axis: Literal[0, -3]) -> PointArray[W]: ...
+        @overload
+        def std(self, axis: Literal[1, -2]) -> PointArray[H]: ...
+        @overload
+        def std(self, axis: Literal[2, -1]) -> np.ndarray[tuple[H, W], np.dtype[np.floating[Any]]]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def std(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def std(
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            ddof: int = 0,
+            keepdims: bool = False,
+            *,
+            where: Any = ...,
+        ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
+        def std(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            ddof: int = 0,
+            keepdims: bool = False,
+            *,
+            where: Any = ...,
+        ) -> Any: ...
+
+        @overload
+        def var(self, axis: tuple[int, int]) -> Point: ...
+        @overload
+        def var(self, axis: Literal[0, -3]) -> PointArray[W]: ...
+        @overload
+        def var(self, axis: Literal[1, -2]) -> PointArray[H]: ...
+        @overload
+        def var(self, axis: Literal[2, -1]) -> np.ndarray[tuple[H, W], np.dtype[np.floating[Any]]]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def var(self, axis: None = None) -> np.floating[Any]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def var(
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            ddof: int = 0,
+            keepdims: bool = False,
+            *,
+            where: Any = ...,
+        ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
+        def var(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            ddof: int = 0,
+            keepdims: bool = False,
+            *,
+            where: Any = ...,
+        ) -> Any: ...
+
+        @overload
+        def sum(self, axis: tuple[int, int]) -> PointT: ...
+        @overload
+        def sum(self, axis: Literal[0, -3]) -> ArrayPointT: ...
+        @overload
+        def sum(self, axis: Literal[1, -2]) -> ArrayPointT: ...
+        @overload
+        def sum(self, axis: Literal[2, -1]) -> np.ndarray[tuple[H, W], np.dtype[DTypeT]]: ...
+        @overload
+        def sum(self, axis: None = None) -> DTypeT: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def sum(
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            keepdims: bool = False,
+            initial: Any = ...,
+            *,
+            where: Any = ...,
+        ) -> np.ndarray[Any, np.dtype[DTypeT]]: ...
+        def sum(  # pyright: ignore[reportIncompatibleMethodOverride]
+            self,
+            axis: Any = None,
+            dtype: Any = None,
+            out: Any = None,
+            keepdims: bool = False,
+            initial: Any = ...,
+            *,
+            where: Any = ...,
+        ) -> Any: ...
+
+    else:
+
+        def _reduce_map(
+            self,
+            method_name: str,
+            axis: Any = None,
+            *,
+            out: Any = None,
+            keepdims: bool = False,
+            float_result: bool = False,
+            **kwargs: Any,
+        ) -> Any:
+            kwargs = {k: v for k, v in kwargs.items() if v is not np._NoValue}
+            res = getattr(self.view(np.ndarray), method_name)(axis=axis, out=out, keepdims=keepdims, **kwargs)
+            if out is None and not keepdims and axis is not None and isinstance(res, np.ndarray):
+                axes = {a % 3 for a in (axis if isinstance(axis, Iterable) else (axis,))}
+                if axes == {0, 1} and res.shape == (2,):
+                    pt_cls = Point if float_result else self._POINT_CLS
+                    return pt_cls._wrap_as_point(res)
+                if axes in ({0}, {1}) and res.ndim == 2 and res.shape[-1] == 2:
+                    arr_cls = PointArray if float_result else self._ARRAY_CLS
+                    return res.astype(arr_cls._DTYPE, copy=False).view(arr_cls)
+            return res
+
+        # fmt: off
+        def mean(self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_map("mean", axis=axis, dtype=dtype, out=out, keepdims=keepdims, float_result=True, where=where)
+
+        def std(self, axis: Any = None, dtype: Any = None, out: Any = None, ddof: int = 0, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_map("std", axis=axis, dtype=dtype, out=out, ddof=ddof, keepdims=keepdims, float_result=True, where=where)
+
+        def var(self, axis: Any = None, dtype: Any = None, out: Any = None, ddof: int = 0, keepdims: bool = False, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_map("var", axis=axis, dtype=dtype, out=out, ddof=ddof, keepdims=keepdims, float_result=True, where=where)
+
+        def sum(self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, initial: Any = np._NoValue, *, where: Any = np._NoValue) -> Any:
+            return self._reduce_map("sum", axis=axis, dtype=dtype, out=out, keepdims=keepdims, initial=initial, where=where)
+        # fmt: on
+
+    def __bool__(self) -> bool:
+        return self.size > 0
 
     @property
     def T(self) -> np.ndarray[tuple[Literal[2], W, H], np.dtype[DTypeT]]:  # type: ignore[override]
@@ -1431,26 +1901,32 @@ class _BasePointMap[
             return out
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointMap)
-        r = np.round(self.view(np.ndarray), decimals=decimals)
-        if decimals <= 0:
-            return r.astype(np.int64).view(IntPointMap)
-        return r.astype(self._DTYPE).view(type(self))
+        with _forward_warnings():
+            r = np.round(self.view(np.ndarray), decimals=decimals)
+            if decimals <= 0:
+                return r.astype(np.int64).view(IntPointMap)
+            return r.astype(self._DTYPE).view(type(self))
 
     def ceil(self) -> IntPointMap[H, W]:
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointMap)
-        return np.ceil(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
+        with _forward_warnings():
+            return np.ceil(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
 
     def floor(self) -> IntPointMap[H, W]:
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self.copy().view(IntPointMap)
-        return np.floor(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
+        with _forward_warnings():
+            return np.floor(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
 
     def as_array(self) -> ArrayPointT:
         return self.view(np.ndarray).reshape(-1, 2).view(self._ARRAY_CLS)  # type: ignore
 
     def as_int(self) -> IntPointMap[H, W]:
-        return np.rint(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
+        if np.issubdtype(self._DTYPE.type, np.integer):
+            return self.view(IntPointMap)
+        with _forward_warnings():
+            return np.rint(self.view(np.ndarray)).astype(np.int64).view(IntPointMap)
 
     def as_float(self) -> PointMap[H, W]:
         return self.view(np.ndarray).astype(np.float64, copy=False).view(PointMap)
@@ -1489,6 +1965,7 @@ class _BasePointMap[
 
 
 class PointMap[H: int, W: int](
+    _MutableInPlaceOpsMixin["PointMapLike | PointArrayLike | float", "PointMapLike | PointArrayLike | float"],
     _GeomOpsMixin[
         "PointMap[H, W]",
         "PointMap[H, W]",
@@ -1501,15 +1978,15 @@ class PointMap[H: int, W: int](
     ],
     _PointMapMixin[
         Point,
-        PointArray[W],
-        "PointMap[H, W]",
+        PointArray[Any],
+        "PointMap[Any, Any]",
         "PointLike",
         "PointArrayLike",
         "PointMapLike",
         float,
         np.ndarray[tuple[H, W], np.dtype[np.float64]],
     ],
-    _BasePointMap[H, W, np.float64, Point, PointArray[W]],
+    _BasePointMap[H, W, np.float64, Point, PointArray[Any]],
 ):
     """Mutable 2D floating-point vector field of shape (H, W, 2)."""
 
@@ -1522,6 +1999,7 @@ class PointMap[H: int, W: int](
 
 
 class IntPointMap[H: int, W: int](
+    _MutableInPlaceOpsMixin["IntPointMapLikeStrict | IntPointArrayLikeStrict | IntPointLikeStrict | int", Never],
     _GeomOpsMixin[
         "IntPointMap[H, W]",
         "PointMap[H, W]",
@@ -1534,15 +2012,15 @@ class IntPointMap[H: int, W: int](
     ],
     _PointMapMixin[
         IntPoint,
-        IntPointArray[W],
-        "IntPointMap[H, W]",
+        IntPointArray[Any],
+        "IntPointMap[Any, Any]",
         "IntPointLike",
         "IntPointArrayLike",
         "IntPointMapLike",
         int,
         np.ndarray[tuple[H, W], np.dtype[np.int64]],
     ],
-    _BasePointMap[H, W, np.int64, IntPoint, IntPointArray[W]],
+    _BasePointMap[H, W, np.int64, IntPoint, IntPointArray[Any]],
 ):
     """Mutable 2D integer vector field of shape (H, W, 2)."""
 
@@ -1583,6 +2061,10 @@ if TYPE_CHECKING:
 
 
 class VectorMap[H: int, W: int](
+    _MutableInPlaceOpsMixin[
+        "VectorMap[Any, Any] | npt.NDArray[np.float32] | _Float32LiteralLike",
+        "VectorMap[Any, Any] | npt.NDArray[np.float32] | _Float32LiteralLike",
+    ],
     _GeomOpsMixin[
         "VectorMap[H, W]",
         "PointMap[H, W]",
@@ -1595,15 +2077,15 @@ class VectorMap[H: int, W: int](
     ],
     _PointMapMixin[
         Point,
-        PointArray[W],
-        "VectorMap[H, W]",
+        PointArray[Any],
+        "VectorMap[Any, Any]",
         "PointLike",
         "PointArrayLike",
         "VectorMapLike",
         float,
         np.ndarray[tuple[H, W], np.dtype[np.float32]],
     ],
-    _BasePointMap[H, W, np.float32, Point, PointArray[W]],
+    _BasePointMap[H, W, np.float32, Point, PointArray[Any]],
 ):
     """Mutable 2D single-precision (float32) vector field of shape (H, W, 2)."""
 
@@ -1683,12 +2165,13 @@ class _BaseRect[
 
     @classmethod
     def _wrap_as_rect(cls, arr: np.ndarray[Any, Any]) -> Self:
-        rc = arr.astype(cls._DTYPE, copy=False)
+        with _forward_warnings():
+            rc = arr.astype(cls._DTYPE, copy=False)
         rc.flags.writeable = False
         return rc.view(cls)
 
     @classmethod
-    def as_rect(cls, s: RectLike | PointLike, *, copy: bool = False) -> Self:
+    def as_rect(cls, s: RectLike | PointLike, *, copy: bool = False, positive_size: bool = False) -> Self:
         if isinstance(s, cls):
             return (s.ndarray.copy() if copy else s).view(cls)
 
@@ -1696,7 +2179,7 @@ class _BaseRect[
         try:
             pt = cls._POINT_CLS.as_point(s, copy=False)
             origin = cls._POINT_CLS.as_point((0, 0), copy=False)
-            return cls._from_points(origin, pt)
+            return cls._from_points(origin, pt, positive_size=positive_size)
         except (ValueError, TypeError):
             pass
 
@@ -1719,16 +2202,26 @@ class _BaseRect[
 
         raise TypeError(f"Invalid rect input: {s}")
 
+    def __bool__(self) -> bool:
+        return not self.is_empty()
+
     def is_empty(self) -> bool:
         raise NotImplementedError
 
     @classmethod
-    def _from_points(cls, p0: _BasePoint[DTypeT, ItemT], p1: _BasePoint[DTypeT, ItemT]) -> Self:
+    def _from_points(
+        cls, p0: _BasePoint[DTypeT, ItemT], p1: _BasePoint[DTypeT, ItemT], *, positive_size: bool = False
+    ) -> Self:
         as_item = cls._POINT_CLS._as_item
         p0_ = p0.view(np.ndarray)
         p1_ = p1.view(np.ndarray)
         y0, x0 = as_item(p0_[0]), as_item(p0_[1])
         y1, x1 = as_item(p1_[0]), as_item(p1_[1])
+        if positive_size:
+            if y0 > y1:
+                y0, y1 = y1, y0
+            if x0 > x1:
+                x0, x1 = x1, x0
         return cls._wrap_as_rect(np.array([[y0, x0], [y1, x1]], dtype=cls._DTYPE))
 
     @staticmethod
@@ -1774,7 +2267,9 @@ class _BaseRect[
                     except (ValueError, TypeError):
                         args.append(x)
 
-        result = getattr(ufunc, method)(*args, **kwargs)
+        with _forward_warnings():
+            result = getattr(ufunc, method)(*args, **kwargs)
+
         if result is NotImplemented:
             return NotImplemented
         if isinstance(result, tuple):
@@ -1833,12 +2328,17 @@ class _BaseRect[
         return f"{type(self).__name__}({self.top_left} -> {self.bottom_right})"
 
     @classmethod
-    def bounding_box(cls, points: Any) -> Self:
-        pts = cls._ARRAY_CLS.as_array(points, copy=False).view(np.ndarray)
-        if len(pts) == 0:
-            return cls.EMPTY()
-        min_y, min_x = pts.min(axis=0)
-        max_y, max_x = pts.max(axis=0)
+    def bounding_box(cls, *points: PointArrayLike) -> Self:
+        min_y, min_x = np.inf, np.inf
+        max_y, max_x = -np.inf, -np.inf
+        for pts in points:
+            pts = cls._ARRAY_CLS.as_array(pts, copy=False).drop_nan().view(np.ndarray)
+            if len(pts) == 0:
+                return cls.EMPTY()
+            min_y_, min_x_ = pts.min(axis=0)
+            max_y_, max_x_ = pts.max(axis=0)
+            min_y, min_x = min(min_y, min_y_), min(min_x, min_x_)
+            max_y, max_x = max(max_y, max_y_), max(max_x, max_x_)
         as_item = cls._POINT_CLS._as_item
         return cls._from_points(
             cls._POINT_CLS(as_item(min_y), as_item(min_x)),
@@ -2000,6 +2500,39 @@ class _BaseRect[
                 and self.right >= other_rect.right
             )
 
+    @overload
+    def contains_point(self, pts: PointArrayLikeStrict) -> Bool1DArray: ...  # pyright: ignore[reportOverlappingOverload]
+    @overload
+    def contains_point(self, pts: PointMapLikeStrict) -> Bool2DArray: ...
+    @overload
+    def contains_point(self, pts: PointLike) -> bool: ...
+    def contains_point(self, pts: PointMapLike) -> bool | Bool1DArray | Bool2DArray:
+        try:
+            pts_arr = Point.as_point(pts, copy=False).view(np.ndarray)
+            single_pts = True
+        except (ValueError, TypeError):
+            single_pts = False
+            try:
+                pts_arr = PointArray.as_array(pts, copy=False).view(np.ndarray)
+            except (ValueError, TypeError):
+                pts_arr = PointMap.as_map(pts, copy=False).view(np.ndarray)
+        out = (
+            (self.top <= pts_arr[..., 0])
+            & (pts_arr[..., 0] <= self.bottom)
+            & (self.left <= pts_arr[..., 1])
+            & (pts_arr[..., 1] <= self.right)
+        )
+        return bool(out) if single_pts else out
+
+    def contains_rect(self, other: RectLike) -> bool:
+        other_rect = other if isinstance(other, _BaseRect) else Rect.as_rect(other, copy=False)  # type: ignore
+        return (
+            self.top <= other_rect.top
+            and self.left <= other_rect.left
+            and self.bottom >= other_rect.bottom
+            and self.right >= other_rect.right
+        )
+
     def crop(self, points: PointArrayLike) -> PointArray[Any]:
         pts = PointArray.as_array(points, copy=False)
         rect = self.view(np.ndarray)
@@ -2014,21 +2547,31 @@ class _BaseRect[
     def round(self, decimals: int = 0, out: Any = None) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
         if out is not None:
             raise TypeError("Rect objects are immutable and do not support 'out'")
+        if self.is_empty():
+            return IntRect.EMPTY() if decimals <= 0 else self
         if np.issubdtype(self._DTYPE.type, np.integer):
             return self
         r = np.round(self.view(np.ndarray), decimals=decimals)
         return IntRect._wrap_as_rect(r) if decimals <= 0 else self._wrap_as_rect(r)
 
     def ceil(self) -> IntRect:  # type: ignore[override]
+        if self.is_empty():
+            return IntRect.EMPTY()
         return self if isinstance(self, IntRect) else IntRect._wrap_as_rect(np.ceil(self.view(np.ndarray)))
 
     def floor(self) -> IntRect:  # type: ignore[override]
+        if self.is_empty():
+            return IntRect.EMPTY()
         return self if isinstance(self, IntRect) else IntRect._wrap_as_rect(np.floor(self.view(np.ndarray)))
 
     def as_int(self) -> _BaseRect[np.int64, int, IntPoint, IntPointArray[Literal[2]]]:  # type: ignore
+        if self.is_empty():
+            return IntRect.EMPTY()
         return IntRect(self.p0.as_int(), self.p1.as_int())
 
     def as_outer_int(self) -> IntRect:
+        if self.is_empty():
+            return IntRect.EMPTY()
         r = self.view(np.ndarray)
         h_neg = r[1, 0] < r[0, 0]
         w_neg = r[1, 1] < r[0, 1]
@@ -2040,6 +2583,8 @@ class _BaseRect[
         )
 
     def as_inner_int(self) -> IntRect:
+        if self.is_empty():
+            return IntRect.EMPTY()
         r = self.view(np.ndarray)
         h_neg = r[1, 0] < r[0, 0]
         w_neg = r[1, 1] < r[0, 1]
@@ -2051,9 +2596,13 @@ class _BaseRect[
         )
 
     def as_positive_size(self) -> Self:
+        if self.is_empty():
+            return self
         return self._from_points(self.top_left, self.bottom_right)
 
     def as_float(self) -> _BaseRect[np.float64, float, Point, PointArray[Literal[2]]]:  # type: ignore
+        if self.is_empty():
+            return Rect.EMPTY()
         return Rect(self.top_left.as_float(), self.bottom_right.as_float())
 
     @overload
@@ -2131,6 +2680,7 @@ if TYPE_CHECKING:
 
 
 class Rect(
+    _ImmutableOpsMixin,
     _GeomOpsMixin[
         "Rect",
         "Rect",
@@ -2178,6 +2728,7 @@ class Rect(
 
 
 class IntRect(
+    _ImmutableOpsMixin,
     _GeomOpsMixin[
         "IntRect",
         "Rect",
@@ -2206,15 +2757,15 @@ class IntRect(
         def __new__(cls, rect_or_p0: Any, p1: Any = None) -> Self: ...
 
     @classmethod
-    def as_rect(cls, s: RectLike | PointLike, *, copy: bool = False) -> Self:
+    def as_rect(cls, s: RectLike | PointLike, *, copy: bool = False, positive_size: bool = False) -> Self:
         # Reject non-integer floats during implicit ufunc casting so IntRect + (0.5, 1.5) promotes to Rect
         if np.issubdtype(minimal_dtype(s), np.floating):
             raise TypeError("Non-integer values cannot be cast losslessly to IntRect")
-        return super().as_rect(s, copy=copy)
+        return super().as_rect(s, copy=copy, positive_size=positive_size)
 
     @classmethod
-    def bounding_box(cls, points: PointArrayLike) -> IntRect:
-        return Rect.bounding_box(points).as_outer_int()
+    def bounding_box(cls, *points: PointArrayLike) -> IntRect:
+        return Rect.bounding_box(*points).as_outer_int()
 
     @classmethod
     def from_center(cls, center: IntPointLikeStrict, shape: IntPointLikeStrict) -> Self:
@@ -2245,6 +2796,15 @@ class IntRect(
     def to_shape(self) -> tuple[int, int]:
         r = self.view(np.ndarray)
         return (int(abs(r[1, 0] - r[0, 0])), int(abs(r[1, 1] - r[0, 1])))
+
+    @property
+    def shape(self) -> tuple[Literal[2], Literal[2]]:  # type: ignore
+        warnings.warn(
+            "IntRect.shape used to get the sizes of the rectangle, it now returns the shape of the underlying array (i.e. (2,2)). Use IntRect.to_shape() to get the sizes instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return super().shape
 
     @overload
     def grid_indices(
@@ -2291,7 +2851,7 @@ class IntRect(
             src_domain = src_domain - IntPoint.as_point(origin)
         src_slice, dst_slice = crop_pad_slices(src_domain, self, prefix_ellipsis=True)
 
-        if copy or not src_domain.contains(self):
+        if copy or not src_domain.contains_rect(self):
             dst_image = np.zeros(image.shape[:-2] + self.to_shape(), dtype=image.dtype)
             dst_image[dst_slice] = image[src_slice]
         else:
@@ -2360,25 +2920,20 @@ def crop_pad_slices(
     return ((..., slices[0][0], slices[0][1]), (..., slices[1][0], slices[1][1])) if prefix_ellipsis else slices
 
 
-type PointLikeStrict = Point | FloatPairTuple | FloatPair
+type PointLikeStrict = Point | FloatPair
 type IntPointLikeStrict = IntPoint | IntPairTuple | IntPair
-type AnyPointLikeStrict = IntPointLikeStrict | PointLikeStrict | str
+type AnyPointLikeStrict = IntPointLikeStrict | PointLikeStrict | str | FloatPairTuple
 type PointLike = AnyPointLikeStrict | npt.NDArray
 type IntPointLike = IntPointLikeStrict | str | npt.NDArray
 
 
+type FloatPointArrayLikeStrict = PointArray | list[Point] | list[PointLikeStrict] | FloatPairArray
 type PointArrayLikeStrict = (
-    PointArray[Any]
-    | list[Point]
-    | list[IntPoint]
-    | list[FloatPairTuple]
-    | list[IntPairTuple]
-    | list[PointLike]
-    | FloatPairArray
+    FloatPointArrayLikeStrict | list[FloatPairTuple] | list[IntPoint] | list[IntPairTuple] | list[PointLike]
 )
 type PointArrayLike = PointArrayLikeStrict | npt.NDArray | PointLike
 type IntPointArrayLikeStrict = (
-    IntPointArray[Any] | list[IntPoint] | list[IntPairTuple] | list[IntPointLikeStrict] | IntPairArray
+    IntPointArray | list[IntPoint] | list[IntPairTuple] | list[IntPointLikeStrict] | IntPairArray
 )
 type IntPointArrayLike = IntPointArrayLikeStrict | IntPointLikeStrict | npt.NDArray
 
