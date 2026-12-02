@@ -657,35 +657,30 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
 
     def filling_curves(
         self, start: PointLike | None = None, end: PointLike | None = None, *, smoothing: float = 0
-    ) -> list[BCubicType]:
-        filling = []
+    ) -> Self:
         if len(self) == 0:
-            if start is not None and end is not None:
-                filling.append(self._BCUBIC_CLS(start, start, end, end))
-            return filling
+            return (
+                self.as_bspline([self._BCUBIC_CLS(start, start, end, end)])
+                if start is not None and end is not None
+                else self.as_bspline([])
+            )
+
+        arr = self.view(np.ndarray)
 
         if start is not None:
             start = as_point(start)
-            p_start = self[0].p0
-            start_c = self[0].c0_sym(-start.distance(p_start) * smoothing, relative=False) if smoothing else p_start
-            filling.append(self._BCUBIC_CLS(start, start, start_c, p_start))
-
-        for prev, next in itertools.pairwise(self):
-            if smoothing:
-                dist = prev.p1.distance(next.p0)
-                prev_c = prev.c1_sym(-dist * smoothing, relative=False)
-                next_c = next.c0_sym(-dist * smoothing, relative=False)
-            else:
-                prev_c, next_c = prev.p1, next.p0
-            filling.append(self._BCUBIC_CLS(prev.p1, prev_c, next_c, next.p0))
-
+            arr = np.concatenate((np.asarray([[start, start, start, start]], dtype=arr.dtype), arr), axis=0)
         if end is not None:
             end = as_point(end)
-            p_last = self[-1].p1
-            last_c = self[-1].c1_sym(-end.distance(p_last) * smoothing, relative=False) if smoothing else p_last
-            filling.append(self._BCUBIC_CLS(p_last, last_c, end, end))
+            arr = np.concatenate((arr, np.asarray([[end, end, end, end]], dtype=arr.dtype)), axis=0)
 
-        return filling
+        next_p0, next_c0 = arr[1:, 0], arr[1:, 1]
+        prev_c1, prev_p1 = arr[:-1, 2], arr[:-1, 3]
+        d = np.hypot(*(next_p0 - prev_p1).T)[:, None] * smoothing
+        c0_sym = next_p0 + (next_p0 - next_c0) * d
+        c1_sym = prev_p1 + (prev_p1 - prev_c1) * d
+
+        return np.stack((prev_p1, c1_sym, c0_sym, next_p0), axis=1).view(type(self))
 
     def interpolate(
         self, start: PointLike | None = None, end: PointLike | None = None, *, smoothing: float = 0
@@ -977,8 +972,8 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
             except TypeError as e:  # Cast TypeError to ValueError for Pydantic compatibility
                 raise ValueError(str(e)) from e
 
-        def serialize(v: Self) -> list[tuple[FloatPairTuple, FloatPairTuple, FloatPairTuple, FloatPairTuple]]:
-            return [bcubic.tuple for bcubic in v]
+        def serialize(v: Self) -> list[Any]:
+            return v.view(np.ndarray).tolist()
 
         py_schema = core_schema.no_info_plain_validator_function(validate)
         point_schema = core_schema.tuple_schema([core_schema.float_schema(), core_schema.float_schema()])
@@ -987,5 +982,5 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
         return core_schema.json_or_python_schema(
             json_schema=core_schema.no_info_after_validator_function(validate, bspline_schema),
             python_schema=py_schema,
-            serialization=core_schema.plain_serializer_function_ser_schema(serialize, return_schema=bspline_schema),
+            serialization=core_schema.plain_serializer_function_ser_schema(serialize),
         )
