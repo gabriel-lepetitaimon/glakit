@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import sys
 from contextvars import ContextVar, Token
+from functools import cache
 from time import perf_counter
 
 from rich.console import Console
@@ -73,7 +75,7 @@ class ProfilerWatch:
         def grey(s):
             return f"[bright_black]{s}[/bright_black]"
 
-        res = f"[link=file://{self._filename}]" + self.name + "[/link]"
+        res = _format_link(self.name, self._filename)
         if self._max_depth() > 1:
             res = bold(res)
         res += " " * (max(0, name_length - len(self.name))) + " "
@@ -138,6 +140,25 @@ def format_percentage(value, length=4, max_precision=2):
         else:
             return f"{value:.{min(length - 4, max_precision)}f}%".rjust(length)
     return f"{value:.{min(length - 3, max_precision)}f}%".rjust(length)
+
+
+@cache
+def _is_vscode_terminal() -> bool:
+    return os.environ.get("TERM_PROGRAM") == "vscode" or any(k.startswith("VSCODE_") for k in os.environ)
+
+
+def _format_link(name: str, filename: str) -> str:
+    if _is_vscode_terminal():
+        remote_name = os.environ.get("VSCODE_REMOTE_NAME")
+        if remote_name:
+            prefix = remote_name if "+" in remote_name else f"ssh-remote+{remote_name}"
+            uri = f"vscode-remote://{prefix}{filename}"
+        else:
+            uri = f"vscode://file{filename}"
+    else:
+        uri = f"file://{filename}"
+
+    return f"[link={uri}]{name}[/link]"
 
 
 def watch(name, sub: bool = True) -> ProfilerWatch:
