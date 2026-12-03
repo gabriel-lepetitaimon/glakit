@@ -147,14 +147,18 @@ def _is_vscode_terminal() -> bool:
     return os.environ.get("TERM_PROGRAM") == "vscode" or any(k.startswith("VSCODE_") for k in os.environ)
 
 
+@cache
+def _is_vscode_remote() -> bool:
+    return bool(
+        os.environ.get("SSH_CONNECTION")
+        or os.environ.get("SSH_CLIENT")
+        or "/.vscode-server/" in os.environ.get("VSCODE_GIT_ASKPASS_MAIN", "")
+    )
+
+
 def _format_link(name: str, filename: str) -> str:
-    if _is_vscode_terminal():
-        remote_name = os.environ.get("VSCODE_REMOTE_NAME")
-        if remote_name:
-            prefix = remote_name if "+" in remote_name else f"ssh-remote+{remote_name}"
-            uri = f"vscode-remote://{prefix}{filename}"
-        else:
-            uri = f"vscode://file{filename}"
+    if _is_vscode_terminal() and not _is_vscode_remote():
+        uri = f"vscode://file{filename}"
     else:
         uri = f"file://{filename}"
 
