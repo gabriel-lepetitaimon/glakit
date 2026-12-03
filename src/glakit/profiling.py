@@ -157,8 +157,15 @@ def _is_vscode_remote() -> bool:
 
 
 def _format_link(name: str, filename: str) -> str:
-    if _is_vscode_terminal() and not _is_vscode_remote():
-        uri = f"vscode://file{filename}"
+    if _is_vscode_terminal():
+        if _is_vscode_remote():
+            import socket
+
+            remote_host = os.environ.get("VSCODE_REMOTE_NAME") or socket.getfqdn()
+            prefix = remote_host if "+" in remote_host else f"ssh-remote+{remote_host}"
+            uri = f"vscode://vscode-remote/{prefix}{filename}"
+        else:
+            uri = f"vscode://file{filename}"
     else:
         uri = f"file://{filename}"
 
