@@ -677,8 +677,8 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
         next_p0, next_c0 = arr[1:, 0], arr[1:, 1]
         prev_c1, prev_p1 = arr[:-1, 2], arr[:-1, 3]
         d = np.hypot(*(next_p0 - prev_p1).T)[:, None] * smoothing
-        c0_sym = next_p0 + (next_p0 - next_c0) * d
-        c1_sym = prev_p1 + (prev_p1 - prev_c1) * d
+        c0_sym = next_p0 + as_points(next_p0 - next_c0).normalized() * d
+        c1_sym = prev_p1 + as_points(prev_p1 - prev_c1).normalized() * d
 
         return np.stack((prev_p1, c1_sym, c0_sym, next_p0), axis=1).view(type(self))
 
@@ -690,7 +690,8 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
 
         bsplines = []
         if start is not None:
-            bsplines.append(filling_curves.pop(0))
+            bsplines.append(filling_curves[0])
+            filling_curves = filling_curves[1:]
         for curve, filling in itertools.zip_longest(curves, filling_curves):
             bsplines.append(curve)
             if filling is not None:
