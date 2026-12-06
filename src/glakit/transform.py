@@ -816,6 +816,10 @@ class AffineTransform(Transform):
         self.t = as_point(t)
         super().__init__()
 
+    @classmethod
+    def identity(cls) -> AffineTransform:
+        return cls(H=np.eye(2), t=Point.origin())
+
     def _to_dict(self) -> dict[str, Any]:
         return {"H": self.H.tolist(), "t": self.t.tuple}
 
@@ -835,6 +839,122 @@ class AffineTransform(Transform):
         if not isinstance(value, AffineTransform):
             return False
         return np.allclose(self.H, value.H) and self.t == value.t
+
+    @classmethod
+    def from_matrix(cls, M: npt.ArrayLike) -> AffineTransform:
+        """Build an AffineTransform from a 2x3 matrix in (y, x) coordinates."""
+        arr = np.asarray(M, dtype=np.float64)
+        if arr.shape != (2, 3):
+            raise ValueError(f"Expected a 2x3 matrix, got shape {arr.shape}")
+        return AffineTransform(H=arr[:, :2], t=arr[:, 2])
+
+    @classmethod
+    def from_css(cls, transform: str) -> AffineTransform:
+        """Parse a CSS 2D transform string (e.g. 'translate(10px, 20px) rotate(45deg) scale(2)') into an AffineTransform in (y, x) coordinates."""
+        import re
+
+        s = transform.strip()
+        if not s or s == "none":
+            return cls.identity()
+
+        def _parse_angle(token: str) -> float:
+            tok = token.strip().lower()
+            if tok.endswith("deg"):
+                return float(tok[:-3])
+            if tok.endswith("rad"):
+                return float(np.rad2deg(float(tok[:-3])))
+            if tok.endswith("grad"):
+                return float(tok[:-4]) * 0.9
+            if tok.endswith("turn"):
+                return float(tok[:-4]) * 360.0
+            return float(tok)
+
+        def _parse_length(token: str) -> float:
+            tok = token.strip().lower()
+            if tok.endswith("px"):
+                return float(tok[:-2])
+            return float(tok)
+
+        def _split_args(arg_str: str) -> list[str]:
+            return [a.strip() for a in arg_str.split(",") if a.strip()]
+
+        pattern = re.compile(r"([a-zA-Z0-9]+)\s*\(([^)]*)\)")
+        pos = 0
+        result: AffineTransform = cls.identity()
+
+        while pos < len(s):
+            if s[pos].isspace():
+                pos += 1
+                continue
+            m = pattern.match(s, pos)
+            if not m:
+                raise ValueError(f"Invalid CSS transform syntax near: {s[pos:]!r}")
+            pos = m.end()
+
+            fn = m.group(1).lower()
+            args = _split_args(m.group(2))
+
+            if fn == "matrix":
+                if len(args) != 6:
+                    raise ValueError(f"matrix() expects 6 arguments, got {len(args)}")
+                a, b, c, d, tx, ty = (float(v) for v in args)
+                step = AffineTransform(H=np.array([[d, b], [c, a]], dtype=np.float64), t=(ty, tx))
+            elif fn == "translate":
+                if len(args) not in (1, 2):
+                    raise ValueError(f"translate() expects 1 or 2 arguments, got {len(args)}")
+                tx = _parse_length(args[0])
+                ty = _parse_length(args[1]) if len(args) == 2 else 0.0
+                step = Translation((ty, tx))
+            elif fn == "translatex":
+                if len(args) != 1:
+                    raise ValueError(f"translateX() expects 1 argument, got {len(args)}")
+                step = Translation((0.0, _parse_length(args[0])))
+            elif fn == "translatey":
+                if len(args) != 1:
+                    raise ValueError(f"translateY() expects 1 argument, got {len(args)}")
+                step = Translation((_parse_length(args[0]), 0.0))
+            elif fn == "scale":
+                if len(args) not in (1, 2):
+                    raise ValueError(f"scale() expects 1 or 2 arguments, got {len(args)}")
+                sx = float(args[0])
+                sy = float(args[1]) if len(args) == 2 else sx
+                step = ResizeTranslation((sy, sx))
+            elif fn == "scalex":
+                if len(args) != 1:
+                    raise ValueError(f"scaleX() expects 1 argument, got {len(args)}")
+                step = ResizeTranslation((1.0, float(args[0])))
+            elif fn == "scaley":
+                if len(args) != 1:
+                    raise ValueError(f"scaleY() expects 1 argument, got {len(args)}")
+                step = ResizeTranslation((float(args[0]), 1.0))
+            elif fn == "rotate":
+                if len(args) != 1:
+                    raise ValueError(f"rotate() expects 1 argument, got {len(args)}")
+                step = AffineTransform.rotate(_parse_angle(args[0]))
+            elif fn == "skew":
+                if len(args) not in (1, 2):
+                    raise ValueError(f"skew() expects 1 or 2 arguments, got {len(args)}")
+                ax = np.deg2rad(_parse_angle(args[0]))
+                ay = np.deg2rad(_parse_angle(args[1])) if len(args) == 2 else 0.0
+                step = AffineTransform(
+                    H=np.array([[1.0, np.tan(ay)], [np.tan(ax), 1.0]], dtype=np.float64), t=(0.0, 0.0)
+                )
+            elif fn == "skewx":
+                if len(args) != 1:
+                    raise ValueError(f"skewX() expects 1 argument, got {len(args)}")
+                ax = np.deg2rad(_parse_angle(args[0]))
+                step = AffineTransform(H=np.array([[1.0, 0.0], [np.tan(ax), 1.0]], dtype=np.float64), t=(0.0, 0.0))
+            elif fn == "skewy":
+                if len(args) != 1:
+                    raise ValueError(f"skewY() expects 1 argument, got {len(args)}")
+                ay = np.deg2rad(_parse_angle(args[0]))
+                step = AffineTransform(H=np.array([[1.0, np.tan(ay)], [0.0, 1.0]], dtype=np.float64), t=(0.0, 0.0))
+            else:
+                raise ValueError(f"Unsupported CSS transform function: {fn!r}")
+
+            result = result @ step
+
+        return result
 
     @staticmethod
     def rotate(theta: float, center: PointLike = (0, 0)) -> AffineTransform:
@@ -950,6 +1070,46 @@ class AffineTransform(Transform):
         T = Translation(-dst_domain.top_left) @ self @ Translation(src_domain.top_left)
         M_xy = T.M[[1, 0]][:, [1, 0, 2]]  # OpenCV uses (x, y) coordinates while we use (y, x) coordinates
         return cv2.warpAffine(src_img, M_xy, dst_domain.sizes.xy, flags=cv2.INTER_LINEAR), dst_domain  # type: ignore
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source_type: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        """Serialize/deserialize as a 2x3 matrix ((m00, m01, ty), (m10, m11, tx)) in (y, x) coordinates,
+        also accepting CSS transform strings and mapping dicts upon validation."""
+        from pydantic_core import core_schema
+
+        matrix_schema = handler.generate_schema(tuple[tuple[float, float, float], tuple[float, float, float]])
+        input_schema = core_schema.union_schema([matrix_schema, core_schema.str_schema()])
+
+        def validate(value: Any) -> AffineTransform:
+            if isinstance(value, cls):
+                return value
+            if isinstance(value, str):
+                return cls.from_css(value)
+            if isinstance(value, Mapping):
+                try:
+                    return cls.from_dict(value)
+                except (KeyError, TypeError, ValueError) as e:
+                    raise ValueError(str(e)) from e
+            try:
+                return cls.from_matrix(value)
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"Cannot validate {type(value).__name__} as {cls.__name__}: {e}") from e
+
+        def serialize(t: AffineTransform) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+            M = t.M
+            return (
+                (float(M[0, 0]), float(M[0, 1]), float(M[0, 2])),
+                (float(M[1, 0]), float(M[1, 1]), float(M[1, 2])),
+            )
+
+        return core_schema.json_or_python_schema(
+            json_schema=core_schema.no_info_after_validator_function(validate, input_schema),
+            python_schema=core_schema.no_info_plain_validator_function(validate),
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                serialize,
+                return_schema=matrix_schema,
+            ),
+        )
 
 
 class FlipTransform(AffineTransform):
