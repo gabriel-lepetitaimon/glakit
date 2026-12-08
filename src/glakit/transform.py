@@ -806,6 +806,9 @@ class IdentityTransform(Transform):
         return dst_img, dst_domain
 
 
+type AffineTransformLike = AffineTransform | npt.ArrayLike | str
+
+
 class AffineTransform(Transform):
     H: Float2DArray
     t: Point
@@ -819,6 +822,22 @@ class AffineTransform(Transform):
     @classmethod
     def identity(cls) -> AffineTransform:
         return cls(H=np.eye(2), t=Point.origin())
+
+    @classmethod
+    def parse(cls, value: AffineTransformLike) -> AffineTransform:
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            return cls.from_css(value)
+        if isinstance(value, Mapping):
+            try:
+                return cls.from_dict(value)
+            except (KeyError, TypeError, ValueError) as e:
+                raise ValueError(str(e)) from e
+        try:
+            return cls.from_matrix(value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Cannot validate {type(value).__name__} as {cls.__name__}: {e}") from e
 
     def _to_dict(self) -> dict[str, Any]:
         return {"H": self.H.tolist(), "t": self.t.tuple}
@@ -1080,21 +1099,6 @@ class AffineTransform(Transform):
         matrix_schema = handler.generate_schema(tuple[tuple[float, float, float], tuple[float, float, float]])
         input_schema = core_schema.union_schema([matrix_schema, core_schema.str_schema()])
 
-        def validate(value: Any) -> AffineTransform:
-            if isinstance(value, cls):
-                return value
-            if isinstance(value, str):
-                return cls.from_css(value)
-            if isinstance(value, Mapping):
-                try:
-                    return cls.from_dict(value)
-                except (KeyError, TypeError, ValueError) as e:
-                    raise ValueError(str(e)) from e
-            try:
-                return cls.from_matrix(value)
-            except (TypeError, ValueError) as e:
-                raise ValueError(f"Cannot validate {type(value).__name__} as {cls.__name__}: {e}") from e
-
         def serialize(t: AffineTransform) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
             M = t.M
             return (
@@ -1103,8 +1107,8 @@ class AffineTransform(Transform):
             )
 
         return core_schema.json_or_python_schema(
-            json_schema=core_schema.no_info_after_validator_function(validate, input_schema),
-            python_schema=core_schema.no_info_plain_validator_function(validate),
+            json_schema=core_schema.no_info_after_validator_function(cls.parse, input_schema),
+            python_schema=core_schema.no_info_plain_validator_function(cls.parse),
             serialization=core_schema.plain_serializer_function_ser_schema(
                 serialize,
                 return_schema=matrix_schema,
