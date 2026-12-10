@@ -243,7 +243,7 @@ class BezierCubic(
         return bool(np.any(np.isnan(self)))
 
     def is_null(self) -> bool:
-        return self.p0 == self.p1 and self.c0 == self.p0 and self.c1 == self.p1
+        return np.all(np.diff(self.ndarray, axis=0) == 0)
 
     def c0_sym(self, d: float = -1, relative=True) -> Point:
         """Compute the symmetric control point of c0 with respect to p0.
@@ -664,7 +664,6 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
                 if start is not None and end is not None
                 else self.as_bspline([])
             )
-
         arr = self.view(np.ndarray)
 
         if start is not None:
@@ -677,8 +676,12 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
         next_p0, next_c0 = arr[1:, 0], arr[1:, 1]
         prev_c1, prev_p1 = arr[:-1, 2], arr[:-1, 3]
         d = np.hypot(*(next_p0 - prev_p1).T)[:, None] * smoothing
-        c0_sym = next_p0 + as_points(next_p0 - next_c0).normalized() * d
-        c1_sym = prev_p1 + as_points(prev_p1 - prev_c1).normalized() * d
+        c0_p0 = next_p0 - next_c0
+        c0_p0_norm = np.hypot(*(c0_p0.T))[:, None] + 1e-8
+        c1_p1 = prev_p1 - prev_c1
+        c1_p1_norm = np.hypot(*(c1_p1.T))[:, None] + 1e-8
+        c0_sym = next_p0 + (c0_p0 / c0_p0_norm) * d
+        c1_sym = prev_p1 + (c1_p1 / c1_p1_norm) * d
 
         return np.stack((prev_p1, c1_sym, c0_sym, next_p0), axis=1).view(type(self))
 
@@ -686,18 +689,23 @@ class BSpline[BCubicType: BezierCubic](PointMap[int, Literal[4]]):
         self, start: PointLike | None = None, end: PointLike | None = None, *, smoothing: float = 0
     ) -> Self:
         filling_curves = self.filling_curves(start, end, smoothing=smoothing)
-        curves = list(self)
 
-        bsplines = []
+        N = 2 * len(self) - 1 + (0 if start is None else 1) + (0 if end is None else 1)
+        bsplines = np.empty((N, 4, 2), dtype=float)
+
+        start_i = 0
         if start is not None:
-            bsplines.append(filling_curves[0])
+            bsplines[0] = filling_curves[0].view(np.ndarray)
             filling_curves = filling_curves[1:]
-        for curve, filling in itertools.zip_longest(curves, filling_curves):
-            bsplines.append(curve)
-            if filling is not None:
-                bsplines.append(filling)
+            start_i = 1
 
-        return self.as_bspline([b for b in bsplines if not b.is_null()])
+        bsplines[start_i::2] = self.view(np.ndarray)
+        bsplines[start_i + 1 :: 2] = filling_curves.view(np.ndarray)
+
+        # Remove empty curves (where p0 == c0 == c1 == p1)
+        diffs = np.diff(bsplines, axis=1)
+        non_empty_mask = np.any(diffs != 0, axis=(1, 2))
+        return bsplines[non_empty_mask].view(type(self))
 
     @overload
     def evaluate(self, t: float) -> Point: ...

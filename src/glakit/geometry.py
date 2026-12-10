@@ -6,6 +6,7 @@ import os
 import sys
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import nullcontext
 from types import EllipsisType, GenericAlias
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, overload
 
@@ -572,6 +573,24 @@ class _forward_warnings:
             warnings.warn(w.message, w.category, stacklevel=stacklevel)
 
 
+_RISKY_UFUNCS = frozenset(
+    {
+        np.true_divide,
+        np.floor_divide,
+        np.remainder,
+        np.mod,
+        np.fmod,
+        np.divmod,
+        np.power,
+        np.sqrt,
+        np.log,
+        np.log2,
+        np.log10,
+    }
+)
+_NO_WARN_CTX = nullcontext()
+
+
 #######################################################
 #    === POINTS: _BasePoint, Point, IntPoint) ===
 #######################################################
@@ -678,7 +697,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
                 pt_cls = _BasePoint.by_dtype(dt)
                 args.append(pt_cls.as_point(item, copy=False).view(np.ndarray))
 
-        with _forward_warnings():
+        with _forward_warnings() if ufunc in _RISKY_UFUNCS else _NO_WARN_CTX:
             result = getattr(ufunc, method)(*args, **kwargs)
 
         if result is NotImplemented:
@@ -1030,6 +1049,18 @@ class _BasePointArray[
 
     @classmethod
     def as_array(cls, s: Any, copy: bool = False) -> Self:
+        if type(s) is cls and not copy and s.flags.writeable:
+            return s
+        if (
+            type(s) is np.ndarray
+            and s.ndim == 2
+            and s.shape[1] == 2
+            and s.dtype == cls._DTYPE
+            and not copy
+            and s.flags.writeable
+        ):
+            return s.view(cls)
+
         if isinstance(s, cls):
             out = s.astype(cls._DTYPE, copy=copy)
         elif isinstance(s, np.ndarray):
@@ -1063,7 +1094,12 @@ class _BasePointArray[
 
     @classmethod
     def _wrap_ufunc_result(cls, res: Any) -> Any:
-        if isinstance(res, np.ndarray) and np.issubdtype(res.dtype, np.number):
+        if type(res) is np.ndarray and np.issubdtype(res.dtype, np.number):
+            if res.dtype == cls._DTYPE:
+                if res.ndim == 2 and res.shape[1] == 2:
+                    return res.view(cls)
+                if res.shape == (2,):
+                    return cls._POINT_CLS._wrap_as_point(res)
             target_dtype = minimal_dtype(res.dtype, cls._DTYPE)
             if res.ndim == 2 and res.shape[1] == 2:
                 target_cls = cls.by_dtype(target_dtype)
@@ -1104,7 +1140,7 @@ class _BasePointArray[
                 x.view(np.ndarray) if isinstance(x, (_BasePointArray, _BasePoint)) else x for x in kwargs["out"]
             )
 
-        with _forward_warnings():
+        with _forward_warnings() if ufunc in _RISKY_UFUNCS else _NO_WARN_CTX:
             result = getattr(ufunc, method)(*args, **kwargs)
 
         if result is NotImplemented:
@@ -1342,11 +1378,12 @@ class _BasePointArray[
         return arr[:, 0] ** 2 + arr[:, 1] ** 2
 
     def normalized(self) -> PointArray[N]:
-        n = self.norm
-        nonzero_mask = n > 0
-        arr = self.view(np.ndarray).copy()
-        arr[nonzero_mask] /= n[nonzero_mask][:, np.newaxis]
-        return arr.view(PointArray)
+        src = self.view(np.ndarray)
+        n = np.hypot(src[:, 0], src[:, 1])
+        nonzero = n > 0
+        out = src.astype(np.float64, copy=True)
+        out[nonzero] /= n[nonzero, np.newaxis]
+        return out.view(PointArray)
 
     @overload
     def round(self, decimals: Literal[0] = 0, out: None = None) -> IntPointArray[N]: ...
@@ -1511,6 +1548,8 @@ class IntPointArray[N: int](
     @classmethod
     def as_array(cls, s: Any, copy: bool = False) -> Self:
         # Reject non-integer floats during implicit ufunc casting so IntPointArray + (0.5, 1.5) promotes to PointArray
+        if isinstance(s, np.ndarray) and np.issubdtype(s.dtype, np.integer):
+            return super().as_array(s, copy=copy)
         if np.issubdtype(minimal_dtype(s), np.floating):
             raise TypeError("Non-integer values cannot be cast losslessly to IntPointArray")
         return super().as_array(s, copy=copy)
@@ -1578,6 +1617,18 @@ class _BasePointMap[
 
     @classmethod
     def as_map(cls, s: Any, copy: bool = False) -> Self:
+        if type(s) is cls and not copy and s.flags.writeable:
+            return s
+        if (
+            type(s) is np.ndarray
+            and s.ndim == 3
+            and s.shape[2] == 2
+            and s.dtype == cls._DTYPE
+            and not copy
+            and s.flags.writeable
+        ):
+            return s.view(cls)
+
         if isinstance(s, cls):
             out = s.astype(cls._DTYPE, copy=copy)
         elif isinstance(s, np.ndarray):
@@ -1604,7 +1655,14 @@ class _BasePointMap[
 
     @classmethod
     def _wrap_ufunc_result(cls, res: Any) -> Any:
-        if isinstance(res, np.ndarray) and np.issubdtype(res.dtype, np.number):
+        if type(res) is np.ndarray and np.issubdtype(res.dtype, np.number):
+            if res.dtype == cls._DTYPE:
+                if res.ndim == 3 and res.shape[2] == 2:
+                    return res.view(cls)
+                if res.ndim == 2 and res.shape[1] == 2:
+                    return res.view(cls._ARRAY_CLS)
+                if res.shape == (2,):
+                    return cls._POINT_CLS._wrap_as_point(res)
             target_dtype = minimal_dtype(res.dtype, cls._DTYPE)
             if res.ndim == 3 and res.shape[2] == 2:
                 target_cls = cls.by_dtype(target_dtype)
@@ -1650,7 +1708,7 @@ class _BasePointMap[
                 for x in kwargs["out"]
             )
 
-        with _forward_warnings():
+        with _forward_warnings() if ufunc in _RISKY_UFUNCS else _NO_WARN_CTX:
             result = getattr(ufunc, method)(*args, **kwargs)
 
         if result is NotImplemented:
@@ -1880,11 +1938,12 @@ class _BasePointMap[
         return np.arctan2(arr[..., 0], arr[..., 1])
 
     def normalized(self) -> PointMap[H, W]:
-        n = self.norm
-        nonzero_mask = n > 0
-        arr = self.view(np.ndarray).astype(np.float64, copy=True)
-        arr[nonzero_mask] /= n[nonzero_mask][..., np.newaxis]
-        return arr.view(PointMap)
+        src = self.view(np.ndarray)
+        n = np.hypot(src[..., 0], src[..., 1])
+        nonzero = n > 0
+        out = src.astype(np.float64, copy=True)
+        out[nonzero] /= n[nonzero, np.newaxis]
+        return out.view(PointMap)
 
     @overload
     def round(self, decimals: Literal[0] = 0, out: None = None) -> IntPointMap[H, W]: ...
@@ -2103,11 +2162,12 @@ class VectorMap[H: int, W: int](
         return np.arctan2(arr[..., 0], arr[..., 1])
 
     def normalized(self) -> VectorMap[H, W]:  # type: ignore[override]
-        n = self.norm
-        nonzero_mask = n > 0
-        arr = self.view(np.ndarray).copy()
-        arr[nonzero_mask] /= n[nonzero_mask][..., np.newaxis]
-        return arr.view(VectorMap)
+        src = self.view(np.ndarray)
+        n = np.hypot(src[..., 0], src[..., 1])
+        nonzero = n > 0
+        out = src.copy()
+        out[nonzero] /= n[nonzero, np.newaxis]
+        return out.view(VectorMap)
 
     def as_vector(self) -> VectorMap[H, W]:
         return self
@@ -2267,7 +2327,7 @@ class _BaseRect[
                     except (ValueError, TypeError):
                         args.append(x)
 
-        with _forward_warnings():
+        with _forward_warnings() if ufunc in _RISKY_UFUNCS else _NO_WARN_CTX:
             result = getattr(ufunc, method)(*args, **kwargs)
 
         if result is NotImplemented:
