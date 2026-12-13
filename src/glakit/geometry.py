@@ -620,7 +620,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
     def __new__(cls, y: float, x: float, /) -> Self: ...
     def __new__(cls, y: _PointInputs | Self | float, x: float | None = None) -> Self:
         if x is None:
-            return cls.as_point(y, copy=True)
+            return cls.as_point(y, copy=True)  # type: ignore
         if not np.isscalar(y) or not np.isscalar(x):
             raise TypeError("If a second argument is provided to Point(y, x), both arguments must be scalars")
         arr = np.array((cls._as_item(y), cls._as_item(x)), dtype=cls._DTYPE)
@@ -735,7 +735,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
         if np.isscalar(other) and not isinstance(other, str):
             return False
         try:
-            other_pt = other if isinstance(other, _BasePoint) else Point.as_point(other)
+            other_pt = other if isinstance(other, _BasePoint) else Point.as_point(other)  # type: ignore
             return bool(np.allclose(self.view(np.ndarray), other_pt.view(np.ndarray)))
         except (ValueError, TypeError):
             return False
@@ -844,7 +844,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
     def distance(self, other: PointArrayLike) -> Float1DArray: ...
     def distance(self, other: PointArrayLike) -> float | Float1DArray:
         try:
-            other_pt = Point.as_point(other, copy=False).view(np.ndarray)
+            other_pt = Point.as_point(other, copy=False).view(np.ndarray)  # type: ignore
             diff = other_pt - self.view(np.ndarray)
             return float(np.hypot(diff[0], diff[1]))
         except (ValueError, TypeError):
@@ -1021,7 +1021,7 @@ class IntPoint(
         cls, s: IntPointLike | int | np.integer[Any], copy: bool = False, *, allow_scalar: Literal[True]
     ) -> Self: ...
     @classmethod
-    def as_point(cls, s: Any, copy: bool = False, *, allow_scalar: bool = False) -> Self:
+    def as_point(cls, s: Any, copy: bool = False, *, allow_scalar: bool = False) -> Self:  # type: ignore[override]
         if np.issubdtype(minimal_dtype(s), np.floating):
             raise TypeError("Non-integer values cannot be cast losslessly to IntPoint")
         return super().as_point(s, copy=copy, allow_scalar=allow_scalar)
@@ -1349,7 +1349,7 @@ class _BasePointArray[
             - If `other` is a PointArray of the same length, the result is a 2D array of shape (N, 2).
         """
         try:
-            other_pt = Point.as_point(other, copy=False).view(np.ndarray)
+            other_pt = Point.as_point(other, copy=False).view(np.ndarray)  # type: ignore
             diff = self.view(np.ndarray) - other_pt
             return np.hypot(diff[:, 0], diff[:, 1])
         except (ValueError, TypeError):
@@ -1490,14 +1490,15 @@ class _BasePointArray[
                 raise ValueError(str(e)) from e
 
         item_schema = core_schema.float_schema() if np.issubdtype(cls._DTYPE, np.floating) else core_schema.int_schema()
-        array_schema = core_schema.list_schema(core_schema.tuple_schema([item_schema, item_schema]))
+        point_schema = core_schema.list_schema(item_schema, min_length=2, max_length=2)
+        array_schema = core_schema.list_schema(point_schema)
         py_schema = core_schema.no_info_plain_validator_function(validate)
 
         return core_schema.json_or_python_schema(
             json_schema=core_schema.no_info_after_validator_function(validate, array_schema),
             python_schema=py_schema,
             serialization=core_schema.plain_serializer_function_ser_schema(
-                lambda arr: [p.tuple for p in arr],
+                lambda arr: arr.view(np.ndarray).tolist(),
                 return_schema=array_schema,
             ),
         )
@@ -2032,16 +2033,15 @@ class _BasePointMap[
                 raise ValueError(str(e)) from e
 
         item_schema = core_schema.float_schema() if np.issubdtype(cls._DTYPE, np.floating) else core_schema.int_schema()
-        map_schema = core_schema.list_schema(
-            core_schema.list_schema(core_schema.tuple_schema([item_schema, item_schema]))
-        )
+        point_schema = core_schema.list_schema(item_schema, min_length=2, max_length=2)
+        map_schema = core_schema.list_schema(core_schema.list_schema(point_schema))
         py_schema = core_schema.no_info_plain_validator_function(validate)
 
         return core_schema.json_or_python_schema(
             json_schema=core_schema.no_info_after_validator_function(validate, map_schema),
             python_schema=py_schema,
             serialization=core_schema.plain_serializer_function_ser_schema(
-                lambda m: [[tuple(cls._POINT_CLS._as_item(c) for c in pt) for pt in row] for row in m.view(np.ndarray)],
+                lambda m: m.view(np.ndarray).tolist(),
                 return_schema=map_schema,
             ),
         )
@@ -2231,9 +2231,13 @@ class _BaseRect[
 
     _ARRAY_CLS: ClassVar[type[_BasePointArray[Any, Any, Any]]]
 
-    def __new__(cls, rect_or_p0: RectLike | PointLike, p1: PointLike | None = None) -> Self:
+    @overload
+    def __new__(cls, rect: RectLike) -> Self: ...
+    @overload
+    def __new__(cls, p0: PointLike, p1: PointLike) -> Self: ...
+    def __new__(cls, rect_or_p0: RectLike | PointLike, p1: PointLike | None = None) -> Self:  # type: ignore
         if p1 is not None:
-            tl_pt = cls._POINT_CLS.as_point(rect_or_p0, copy=False)
+            tl_pt = cls._POINT_CLS.as_point(rect_or_p0, copy=False)  # type: ignore
             br_pt = cls._POINT_CLS.as_point(p1, copy=False)
             return cls._from_points(tl_pt, br_pt)
         return cls.as_rect(rect_or_p0, copy=True)
@@ -2261,7 +2265,7 @@ class _BaseRect[
 
         # Try parsing as a single PointLike -> Rect((0, 0), s)
         try:
-            pt = cls._POINT_CLS.as_point(s, copy=False)
+            pt = cls._POINT_CLS.as_point(s, copy=False)  # type: ignore
             origin = cls._POINT_CLS.as_point((0, 0), copy=False)
             return cls._from_points(origin, pt, positive_size=positive_size)
         except (ValueError, TypeError):
@@ -2269,14 +2273,14 @@ class _BaseRect[
 
         if isinstance(s, np.ndarray):
             if s.shape == (2, 2):
-                return cls._from_points(cls._POINT_CLS.as_point(s[0]), cls._POINT_CLS.as_point(s[1]))
+                return cls._from_points(cls._POINT_CLS.as_point(s[0]), cls._POINT_CLS.as_point(s[1]))  # type: ignore
             if s.shape == (4,):
                 return cls._from_points(cls._POINT_CLS.as_point(s[:2]), cls._POINT_CLS.as_point(s[2:]))
             raise ValueError(f"Expected ndarray of shape (2, 2) or (4,), got {s.shape}")
 
         if isinstance(s, Sequence) and not isinstance(s, str):
             if len(s) == 2:
-                return cls._from_points(cls._POINT_CLS.as_point(s[0]), cls._POINT_CLS.as_point(s[1]))
+                return cls._from_points(cls._POINT_CLS.as_point(s[0]), cls._POINT_CLS.as_point(s[1]))  # type: ignore
             if len(s) == 4 and all(np.isscalar(_) for _ in s):
                 as_item = cls._POINT_CLS._as_item
                 return cls._from_points(
@@ -2572,7 +2576,7 @@ class _BaseRect[
 
     def contains(self, other: PointLike | RectLike) -> bool:
         try:
-            pt = other if isinstance(other, _BasePoint) else Point.as_point(other, copy=False)
+            pt = other if isinstance(other, _BasePoint) else Point.as_point(other, copy=False)  # type: ignore
             p_arr = pt.view(np.ndarray)
             return (self.top <= p_arr[0] <= self.bottom) and (self.left <= p_arr[1] <= self.right)
         except (ValueError, TypeError):
@@ -2592,7 +2596,7 @@ class _BaseRect[
     def contains_point(self, pts: PointLike) -> bool: ...
     def contains_point(self, pts: PointMapLike) -> bool | Bool1DArray | Bool2DArray:
         try:
-            pts_arr = Point.as_point(pts, copy=False).view(np.ndarray)
+            pts_arr = Point.as_point(pts, copy=False).view(np.ndarray)  # type: ignore
             single_pts = True
         except (ValueError, TypeError):
             single_pts = False

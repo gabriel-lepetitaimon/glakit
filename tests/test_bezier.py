@@ -233,7 +233,7 @@ class TestBSpline:
         np.testing.assert_array_equal(flipped[0], c2.flip())
         np.testing.assert_array_equal(flipped[1], c1.flip())
 
-        extrapolated = disjoint.interpolate_bspline(start=Point(0, -4), end=Point(0, 20), smoothing=0.3)
+        extrapolated = disjoint.interpolate(start=Point(0, -4), end=Point(0, 20), smoothing=0.3)
         assert len(extrapolated) == 5
         assert extrapolated[0].p0 == extrapolated[0].c0 == Point(0, -4)
         assert extrapolated[0].p1 == extrapolated[1].p0 == c1.p0
@@ -242,14 +242,14 @@ class TestBSpline:
         assert extrapolated[3].p1 == extrapolated[4].p0 == c2.p1
         assert extrapolated[4].p1 == extrapolated[4].c1 == Point(0, 20)
 
-        interpolated = disjoint.interpolate_bspline(smoothing=0.3)
+        interpolated = disjoint.interpolate(smoothing=0.3)
         assert len(interpolated) == 3
         assert interpolated[0].p0 == c1.p0
         assert interpolated[0].p1 == interpolated[1].p0 == c1.p1
         assert interpolated[1].p1 == interpolated[2].p0 == c2.p0
         assert interpolated[2].p1 == c2.p1
 
-        interpolated = disjoint.interpolate_bspline(start=Point(0, -4), smoothing=0.3)
+        interpolated = disjoint.interpolate(start=Point(0, -4), smoothing=0.3)
         assert len(interpolated) == 4
 
     def test_transform_and_svg_path(self, sample_spline: BSpline):
@@ -346,7 +346,10 @@ class TestBezierPydanticIntegration:
 
         dumped = model.model_dump(mode="python")
         assert dumped["curve"] == c_data
-        assert dumped["spline"] == s_data
+        assert dumped["spline"] == [
+            [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0], [5.0, 6.0]],
+            [[5.0, 6.0], [7.0, 8.0], [9.0, 10.0], [11.0, 12.0]],
+        ]
 
         reloaded = PathModel.model_validate_json(model.model_dump_json())
         np.testing.assert_array_equal(reloaded.curve, model.curve)

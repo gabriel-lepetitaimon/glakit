@@ -1311,8 +1311,8 @@ class TestPydanticIntegration:
         data = ann.model_dump(mode="python")
         assert data["pt"] == (1.5, 2.5)
         assert data["ipt"] == (3, 4)
-        assert data["pts"] == [(0.0, 1.0), (2.0, 3.0)]
-        assert data["ipts"] == [(10, 20), (30, 40)]
+        assert data["pts"] == [[0.0, 1.0], [2.0, 3.0]]
+        assert data["ipts"] == [[10, 20], [30, 40]]
         assert data["rect"] == ((0.5, 1.5), (10.5, 20.5))
         assert data["irect"] == ((0, 0), (100, 200))
 
