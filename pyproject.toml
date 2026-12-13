@@ -16,7 +16,13 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 
-dependencies = ["numpy>=1.25", "webcolors>=1.1.0", "rich"]
+dependencies = [
+  "numpy>=1.25",
+  "webcolors>=1.1.0",
+  "rich",
+  "typing_extensions",
+  "pydantic",
+]
 
 [dependency-groups]
 dev = [

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, TypeVar, overload
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import TypeAdapter, ValidationError
+from typing_extensions import TypeForm
 
 PathLike = str | Path
 
@@ -207,3 +210,183 @@ def is_torch_tensor(x) -> TypeGuard[torch.Tensor]:
             return False
         return isinstance(x, torch.Tensor)
     return False
+
+
+######################################################
+##  === TypedKey and TypedKeyDict ===
+######################################################
+@dataclass(frozen=True)
+class TypedKey[K: Hashable, T]:
+    """A hashable key paired with a type specification for runtime validation and static type inference.
+
+    Warning
+    -------
+    Static type inference for complex types (such as ``int | None``) relies on PEP 747 (``TypeForm``):
+    - **Pylance / Pyright**: Enable ``"python.analysis.enableExperimentalFeatures": true`` in VS Code settings.
+    - **Mypy (>= 1.19)**: Enable ``--enable-incomplete-feature=TypeForm`` or add
+      ``enable_incomplete_feature = ["TypeForm"]`` under ``[tool.mypy]`` in ``pyproject.toml``.
+    """
+
+    key: K
+    type: TypeForm[T]
+    strict: bool = field(default=False, kw_only=True)
+    _adapter: TypeAdapter[T] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_adapter", TypeAdapter(self.type))
+
+    def validate(self, value: Any, *, strict: bool | None = None) -> T:
+        """Validate that the given value matches the key's expected type."""
+        use_strict = self.strict if strict is None else strict
+        try:
+            return self._adapter.validate_python(value, strict=use_strict)
+        except ValidationError as exc:
+            raise TypeError(
+                f"Invalid value for key '{self.key}': expected {self.type}, got {type(value).__name__}.\n{exc}"
+            ) from None
+
+
+class _MissingType:
+    def __repr__(self) -> str:
+        return "<MISSING>"
+
+
+_MISSING: Final = _MissingType()
+
+
+@dataclass(frozen=True, kw_only=True)
+class DefaultKey[K: Hashable, T](TypedKey[K, T]):
+    """A TypedKey that guarantees a fallback default value or factory."""
+
+    default: T | _MissingType = _MISSING
+    default_factory: Callable[[], T] | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        has_default = self.default is not _MISSING
+        has_factory = self.default_factory is not None
+
+        if has_default == has_factory:
+            raise ValueError("Specify exactly one of 'default' or 'default_factory'.")
+
+        if not isinstance(self.default, _MissingType):
+            self.validate(self.default)
+
+    def get_default(self) -> T:
+        """Return the validated default value (or compute it via default_factory)."""
+        if not isinstance(self.default, _MissingType):
+            return self.default
+        if self.default_factory is not None:
+            return self.validate(self.default_factory())
+        raise RuntimeError(f"DefaultKey '{self.key}' was initialized without a default.")
+
+
+class TypedKeyDict[K: Hashable, V](dict[K, V]):
+    """A standard dictionary subclass supporting TypedKey lookups alongside raw keys.
+
+    Values are always stored under ``key.key``, allowing seamless interoperability
+    with standard dictionary access and serialization (e.g., JSON).
+    """
+
+    @overload
+    def __getitem__[T](self, key: TypedKey[K, T]) -> T: ...
+    @overload
+    def __getitem__(self, key: K) -> V: ...
+    def __getitem__(self, key: K | TypedKey[K, Any]) -> Any:
+        if isinstance(key, TypedKey):
+            return key.validate(super().__getitem__(key.key))
+        return super().__getitem__(key)
+
+    @overload
+    def __setitem__[T](self, key: TypedKey[K, T], value: T) -> None: ...
+    @overload
+    def __setitem__(self, key: K, value: V) -> None: ...
+    def __setitem__(self, key: K | TypedKey[K, Any], value: Any) -> None:
+        if isinstance(key, TypedKey):
+            key.validate(value)
+            super().__setitem__(key.key, value)
+        else:
+            super().__setitem__(key, value)
+
+    def __delitem__(self, key: K | TypedKey[K, Any]) -> None:
+        if isinstance(key, TypedKey):
+            super().__delitem__(key.key)
+        else:
+            super().__delitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key.key if isinstance(key, TypedKey) else key)
+
+    def resolve[T](self, key: DefaultKey[K, T]) -> T:
+        """Return the stored value for a DefaultKey, or its built-in default if absent."""
+        value = super().get(key.key, _MISSING)
+        if value is not _MISSING:
+            return key.validate(value)
+        return key.get_default()
+
+    @overload
+    def get[T](self, key: DefaultKey[K, T], /) -> T: ...
+    @overload
+    def get[T](self, key: TypedKey[K, T], default: None = None, /) -> T | None: ...
+    @overload
+    def get[T, D](self, key: TypedKey[K, T], default: T | D, /) -> T | D: ...
+    @overload
+    def get(self, key: K, default: None = None, /) -> V | None: ...
+    @overload
+    def get[D](self, key: K, default: V | D, /) -> V | D: ...
+    def get(self, key: K | TypedKey[K, Any], default: Any = _MISSING, /) -> Any:  # type: ignore[override]
+        if isinstance(key, TypedKey):
+            value = super().get(key.key, _MISSING)
+            if value is not _MISSING:
+                return key.validate(value)
+            if default is not _MISSING:
+                return default
+            if isinstance(key, DefaultKey):
+                return key.get_default()
+            return None
+
+        value = super().get(key, _MISSING)
+        if value is not _MISSING:
+            return value
+        return None if default is _MISSING else default
+
+    @overload
+    def pop[T](self, key: TypedKey[K, T], /) -> T: ...
+    @overload
+    def pop[T, D](self, key: TypedKey[K, T], default: T | D, /) -> T | D: ...
+    @overload
+    def pop(self, key: K, /) -> V: ...
+    @overload
+    def pop[D](self, key: K, default: V | D, /) -> V | D: ...
+    def pop(self, key: K | TypedKey[K, Any], default: Any = _MISSING, /) -> Any:  # type: ignore[override]
+        if isinstance(key, TypedKey):
+            value = super().get(key.key, _MISSING)
+            if value is _MISSING:
+                if default is not _MISSING:
+                    return default
+                raise KeyError(key.key)
+            validated = key.validate(value)
+            super().__delitem__(key.key)
+            return validated
+
+        if default is _MISSING:
+            return super().pop(key)
+        return super().pop(key, default)
+
+    @overload
+    def setdefault[T](self, key: TypedKey[K, T], default: T, /) -> T: ...
+    @overload
+    def setdefault(self, key: K, default: V, /) -> V: ...
+    @overload
+    def setdefault(self: TypedKeyDict[K, Any], key: K, default: None = None, /) -> Any: ...
+    def setdefault(self, key: K | TypedKey[K, Any], default: Any = None, /) -> Any:  # type: ignore[override]
+        if isinstance(key, TypedKey):
+            value = super().get(key.key, _MISSING)
+            if value is not _MISSING:
+                return key.validate(value)
+            key.validate(default)
+            super().__setitem__(key.key, default)
+            return default
+
+        return super().setdefault(key, default)
