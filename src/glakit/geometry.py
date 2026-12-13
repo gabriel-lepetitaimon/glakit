@@ -632,11 +632,19 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
         dt = np.dtype(dtype)
         return IntPoint if np.issubdtype(dt, np.integer) else Point
 
+    @overload
     @classmethod
-    def as_point(cls, s: Any, copy: bool = False) -> Self:
+    def as_point(cls, s: _PointInputs | Self, copy: bool = False, *, allow_scalar: bool = False) -> Self: ...
+    @overload
+    @classmethod
+    def as_point(cls, s: _PointInputs | Self | float, copy: bool = False, *, allow_scalar: Literal[True]) -> Self: ...
+    @classmethod
+    def as_point(cls, s: Any, copy: bool = False, *, allow_scalar: bool = False) -> Self:
         if isinstance(s, cls) and not copy:
             return s
-        if isinstance(s, str):
+        if allow_scalar and np.isscalar(s) and not isinstance(s, (str, bytes, bool)):
+            y = x = cls._as_item(s)
+        elif isinstance(s, str):
             try:
                 s = s.strip("()")
                 y_str, x_str = s.split(",")
@@ -764,7 +772,7 @@ class _BasePoint[DTypeT: np.floating[Any] | np.integer[Any], ItemT: float | int]
     def round(self, decimals: Literal[0] = 0, out: None = None) -> IntPoint: ...
     @overload
     def round(self, decimals: int, out: None = None) -> Self: ...
-    def round(self, decimals: int = 0, out: Any = None) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def round(self, decimals: int = 0, out: Any = None) -> Any:  # type: ignore[override]
         if out is not None:
             raise TypeError("Point objects are immutable and do not support 'out'")
         if np.issubdtype(self.dtype, np.integer):
@@ -911,6 +919,15 @@ class Point(
         def __new__(cls, y: float, x: float) -> Point: ...
         def __new__(cls, y: Any, x: Any = None) -> Point: ...
 
+        @overload
+        @classmethod
+        def as_point(cls, s: PointLike, copy: bool = False, *, allow_scalar: bool = False) -> Self: ...
+        @overload
+        @classmethod
+        def as_point(cls, s: PointLike | float, copy: bool = False, *, allow_scalar: Literal[True]) -> Self: ...
+        @classmethod
+        def as_point(cls, s: Any, copy: bool = False, *, allow_scalar: bool = False) -> Self: ...
+
     @classmethod
     def _ITEM_TYPE(cls) -> type[float]:
         return float
@@ -995,12 +1012,19 @@ class IntPoint(
     def origin(cls) -> IntPoint:
         return cls(0, 0)
 
+    @overload
     @classmethod
-    def as_point(cls, s: Any, copy: bool = False) -> Self:
-        # Reject non-integer floats during implicit ufunc casting so IntPoint + (0.5, 1.5) promotes to Point
+    def as_point(cls, s: IntPointLike, copy: bool = False, *, allow_scalar: bool = False) -> Self: ...
+    @overload
+    @classmethod
+    def as_point(
+        cls, s: IntPointLike | int | np.integer[Any], copy: bool = False, *, allow_scalar: Literal[True]
+    ) -> Self: ...
+    @classmethod
+    def as_point(cls, s: Any, copy: bool = False, *, allow_scalar: bool = False) -> Self:
         if np.issubdtype(minimal_dtype(s), np.floating):
             raise TypeError("Non-integer values cannot be cast losslessly to IntPoint")
-        return super().as_point(s, copy=copy)
+        return super().as_point(s, copy=copy, allow_scalar=allow_scalar)
 
     def as_int(self) -> IntPoint:
         return self
@@ -1192,7 +1216,7 @@ class _BasePointArray[
         def mean(
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
-        def mean(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def mean(  # type: ignore[override]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
 
@@ -1206,7 +1230,7 @@ class _BasePointArray[
         def var(
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
-        def var(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def var(  # type: ignore[override]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
 
@@ -1220,7 +1244,7 @@ class _BasePointArray[
         def std(
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> np.ndarray[Any, np.dtype[np.float64]]: ...
-        def std(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def std(  # type: ignore[override]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
 
@@ -1234,7 +1258,7 @@ class _BasePointArray[
         def sum(
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> np.ndarray[Any, np.dtype[DTypeT]]: ...
-        def sum(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def sum(  # type: ignore[override]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
 
@@ -1301,7 +1325,7 @@ class _BasePointArray[
         return f"[{', '.join(str(p) for p in self)}]"
 
     def has_nan(self) -> bool:
-        return np.isnan(self.view(np.ndarray)).any()
+        return bool(np.isnan(self.view(np.ndarray)).any())
 
     def drop_nan(self) -> Self:
         """Return a copy/subset containing only points with finite (non-NaN) coordinates."""
@@ -1393,7 +1417,7 @@ class _BasePointArray[
     def round[T: npt.NDArray[Any]](self, decimals: int = 0, *, out: T) -> T: ...
     @overload
     def round[T: npt.NDArray[Any]](self, decimals: int, out: T) -> T: ...
-    def round(self, decimals: int = 0, out: Any = None) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def round(self, decimals: int = 0, out: Any = None) -> Any:  # type: ignore[override]
         if out is not None:
             out_arr = out.view(np.ndarray) if isinstance(out, np.ndarray) else out
             np.round(self.view(np.ndarray), decimals=decimals, out=out_arr)
@@ -1763,7 +1787,7 @@ class _BasePointMap[
         def mean(
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
-        def mean(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def mean(  # type: ignore[override]
             self, axis: Any = None, dtype: Any = None, out: Any = None, keepdims: bool = False, *, where: Any = ...
         ) -> Any: ...
 
@@ -1788,7 +1812,7 @@ class _BasePointMap[
             *,
             where: Any = ...,
         ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
-        def std(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def std(  # type: ignore[override]
             self,
             axis: Any = None,
             dtype: Any = None,
@@ -1820,7 +1844,7 @@ class _BasePointMap[
             *,
             where: Any = ...,
         ) -> np.ndarray[Any, np.dtype[np.floating[Any]]]: ...
-        def var(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def var(  # type: ignore[override]
             self,
             axis: Any = None,
             dtype: Any = None,
@@ -1852,7 +1876,7 @@ class _BasePointMap[
             *,
             where: Any = ...,
         ) -> np.ndarray[Any, np.dtype[DTypeT]]: ...
-        def sum(  # pyright: ignore[reportIncompatibleMethodOverride]
+        def sum(  # type: ignore[override]
             self,
             axis: Any = None,
             dtype: Any = None,
@@ -1953,7 +1977,7 @@ class _BasePointMap[
     def round[T: npt.NDArray[Any]](self, decimals: int = 0, *, out: T) -> T: ...
     @overload
     def round[T: npt.NDArray[Any]](self, decimals: int, out: T) -> T: ...
-    def round(self, decimals: int = 0, out: Any = None) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def round(self, decimals: int = 0, out: Any = None) -> Any:  # type: ignore[override]
         if out is not None:
             out_arr = out.view(np.ndarray) if isinstance(out, np.ndarray) else out
             np.round(self.view(np.ndarray), decimals=decimals, out=out_arr)
@@ -2604,7 +2628,7 @@ class _BaseRect[
     def round(self, decimals: Literal[0] = 0, out: None = None) -> IntRect: ...
     @overload
     def round(self, decimals: int, out: None = None) -> Self: ...
-    def round(self, decimals: int = 0, out: Any = None) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def round(self, decimals: int = 0, out: Any = None) -> Any:  # type: ignore[override]
         if out is not None:
             raise TypeError("Rect objects are immutable and do not support 'out'")
         if self.is_empty():

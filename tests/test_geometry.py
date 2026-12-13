@@ -56,6 +56,28 @@ class TestPoint:
         with pytest.raises(TypeError):
             Point((1j, 0))  # type: ignore
 
+    def test_as_point_allow_scalar(self):
+        # Par défaut (allow_scalar=False), un scalaire est rejeté
+        with pytest.raises(TypeError):
+            Point.as_point(5)  # type: ignore
+        with pytest.raises(TypeError):
+            Point.as_point(2.5)  # type: ignore
+
+        # Avec allow_scalar=True, un scalaire numérique crée (s, s)
+        p_int = Point.as_point(5, allow_scalar=True)
+        assert type(p_int) is Point
+        assert p_int == Point(5.0, 5.0)
+
+        p_float = Point.as_point(2.5, allow_scalar=True)
+        assert type(p_float) is Point
+        assert p_float == Point(2.5, 2.5)
+
+        # Les booléens et chaînes restent rejetés même avec allow_scalar=True
+        with pytest.raises(TypeError):
+            Point.as_point(True, allow_scalar=True)
+        with pytest.raises(TypeError):
+            Point.as_point("5", allow_scalar=True)
+
     def test_immutability_and_hash(self):
         p = Point(1.0, 2.0)
         with pytest.raises(ValueError):
@@ -215,6 +237,18 @@ class TestIntPoint:
             IntPoint((1.5, 2.5))  # type: ignore[arg-type]
         with pytest.raises(TypeError):
             IntPoint("(1.5, 2.5)")
+
+    def test_as_point_allow_scalar(self):
+        with pytest.raises(TypeError):
+            IntPoint.as_point(5)  # type: ignore
+
+        ip = IntPoint.as_point(5, allow_scalar=True)
+        assert type(ip) is IntPoint
+        assert ip == IntPoint(5, 5)
+
+        # Un flottant fractionnaire reste rejeté pour IntPoint
+        with pytest.raises(TypeError):
+            IntPoint.as_point(2.5, allow_scalar=True)  # type: ignore
 
 
 # =====================================================================
@@ -1394,6 +1428,10 @@ if TYPE_CHECKING:
         assert_type(ip[:, None], Int2DArray[Literal[1, 2], Literal[1, 2]])
         assert_type(p[None, None], PointMap[Literal[1], Literal[1]])
         assert_type(ip[None, None], IntPointMap[Literal[1], Literal[1]])
+        assert_type(Point.as_point((1, 2)), Point)
+        assert_type(Point.as_point(5, allow_scalar=True), Point)
+        assert_type(IntPoint.as_point((1, 2)), IntPoint)
+        assert_type(IntPoint.as_point(5, allow_scalar=True), IntPoint)
 
         # 2. PointArray & IntPointArray indexing and .T
         pts: PointArray[Literal[3]] = PointArray([(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)])

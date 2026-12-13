@@ -1351,7 +1351,7 @@ class ResizeTranslation(AffineTransform):
         t : PointLike, optional
             The translation vector. If None, no translation is applied.
         """
-        s = Point(s, s) if isinstance(s, (int, float)) else as_point(s)
+        s = as_point(s, allow_scalar=True)
         assert s.y > 0 and s.x > 0, "s must be positive"
 
         self.s = s
@@ -1375,16 +1375,16 @@ class ResizeTranslation(AffineTransform):
         Float2DArray
             The corresponding scaling matrix.
         """
-        return np.diag(as_point(s).view(np.ndarray))  # type: ignore
+        return np.diag(as_point(s, allow_scalar=True).view(np.ndarray))  # type: ignore
 
     @classmethod
     def translate_resize(cls, t: PointLike, s: float | PointLike) -> Self:
-        s = as_point(s)
+        s = as_point(s, allow_scalar=True)
         return cls(s, as_point(t) * s)
 
     @classmethod
     def resize(cls, s: float | PointLike, center: PointLike = (0, 0)) -> Self:
-        s = as_point(s)
+        s = as_point(s, allow_scalar=True)
         return cls(s, as_point(center) * (1 - s))
 
     @classmethod
@@ -1529,7 +1529,7 @@ class Translation(ResizeTranslation):
         return super()._compose(T1)
 
     @classmethod
-    def identity(cls) -> Transform:
+    def identity(cls) -> Translation:
         return cls(Point.origin())
 
     @classmethod
