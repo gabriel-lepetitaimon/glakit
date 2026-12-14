@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, TypeVar, overload
 
@@ -232,8 +233,17 @@ class TypedKey[K: Hashable, T]:
     strict: bool = field(default=False, kw_only=True)
     _adapter: TypeAdapter[T] = field(init=False, repr=False, compare=False)
 
+    @staticmethod
+    @cache
+    def _cached_adapter(tp: Any) -> TypeAdapter[Any]:
+        return TypeAdapter(tp)
+
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_adapter", TypeAdapter(self.type))
+        try:
+            adapter = self._cached_adapter(self.type)
+        except TypeError:
+            adapter = TypeAdapter(self.type)
+        object.__setattr__(self, "_adapter", adapter)
 
     def validate(self, value: Any, *, strict: bool | None = None) -> T:
         """Validate that the given value matches the key's expected type."""
@@ -244,6 +254,12 @@ class TypedKey[K: Hashable, T]:
             raise TypeError(
                 f"Invalid value for key '{self.key}': expected {self.type}, got {type(value).__name__}.\n{exc}"
             ) from None
+
+    def __str__(self) -> str:
+        return str(self.key)
+
+    def __repr__(self) -> str:
+        return f"TypedKey(key={self.key!r}, type={self.type}, strict={self.strict})"
 
 
 class _MissingType:
