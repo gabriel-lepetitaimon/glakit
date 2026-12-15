@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
@@ -276,6 +277,7 @@ class DefaultKey[K: Hashable, T](TypedKey[K, T]):
 
     default: T | _MissingType = _MISSING
     default_factory: Callable[[], T] | None = None
+    copy_default: bool = True
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -292,7 +294,7 @@ class DefaultKey[K: Hashable, T](TypedKey[K, T]):
     def get_default(self) -> T:
         """Return the validated default value (or compute it via default_factory)."""
         if not isinstance(self.default, _MissingType):
-            return self.default
+            return copy.copy(self.default) if self.copy_default else self.default
         if self.default_factory is not None:
             return self.validate(self.default_factory())
         raise RuntimeError(f"DefaultKey '{self.key}' was initialized without a default.")
