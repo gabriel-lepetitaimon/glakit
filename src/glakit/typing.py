@@ -285,8 +285,15 @@ class DefaultKey[K: Hashable, T](TypedKey[K, T]):
         has_default = self.default is not _MISSING
         has_factory = self.default_factory is not None
 
-        if has_default == has_factory:
+        if has_default and has_factory:
             raise ValueError("Specify exactly one of 'default' or 'default_factory'.")
+        if not has_default and not has_factory:
+            try:
+                self.type()
+            except Exception:  # noqa: BLE001
+                raise ValueError(
+                    "DefaultKey must have either a default value, a default factory, or a type with a no-argument constructor."
+                )
 
         if not isinstance(self.default, _MissingType):
             self.validate(self.default)
@@ -297,7 +304,10 @@ class DefaultKey[K: Hashable, T](TypedKey[K, T]):
             return copy.copy(self.default) if self.copy_default else self.default
         if self.default_factory is not None:
             return self.validate(self.default_factory())
-        raise RuntimeError(f"DefaultKey '{self.key}' was initialized without a default.")
+        try:
+            return self.validate(self.type())
+        except Exception:  # noqa: BLE001
+            raise RuntimeError(f"DefaultKey '{self.key}' was initialized without a default.")
 
 
 class TypedKeyDict[K: Hashable, V](dict[K, V]):
